@@ -1,0 +1,19 @@
+name: Pré-release
+
+# Actions > Pré-release > Run workflow
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag da pré-release (ex.: v0.1.0-beta.1). Começa com a version do Cargo.toml'
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  prerelease:
+    uses: ./.github/workflows/release.yml
+    with:
+      tag: ${{ inputs.tag }}
+      prerelease: true

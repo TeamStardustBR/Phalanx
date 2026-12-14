@@ -7,6 +7,13 @@ on:
       tag:
         description: 'Tag da release (ex.: v0.1.0). Deve bater com a version do Cargo.toml'
         required: true
+  workflow_call: # usado pelo prerelease.yml
+    inputs:
+      tag:
+        type: string
+        required: true
+      prerelease:
+        type: boolean
 
 permissions:
   contents: write
@@ -17,12 +24,17 @@ jobs:
     runs-on: ubuntu-22.04
     env:
       TAG: ${{ inputs.tag }}
+      PRE: ${{ inputs.prerelease || false }}
     steps:
       - uses: actions/checkout@v5
       - name: Conferir a tag
         run: |
           versao="v$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
-          [ "$TAG" = "$versao" ] || { echo "::error::a tag deve ser $versao (version do Cargo.toml)"; exit 1; }
+          if [ "$PRE" = true ]; then
+            [[ "$TAG" == "$versao"-?* ]] || { echo "::error::a tag deve ser como $versao-beta.1 (version do Cargo.toml)"; exit 1; }
+          else
+            [ "$TAG" = "$versao" ] || { echo "::error::a tag deve ser $versao (version do Cargo.toml)"; exit 1; }
+          fi
           if git ls-remote --exit-code --tags origin "refs/tags/$TAG"; then
             echo "::error::a tag $TAG já existe; aumente a version do Cargo.toml"; exit 1
           fi
@@ -45,4 +57,4 @@ jobs:
         # com arquivos, o gh cria rascunho, envia tudo e só então publica (exigido em release imutável)
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$TAG" dist/*.tar.gz dist/*.sha256 --target "$GITHUB_SHA" --generate-notes
+        run: gh release create "$TAG" dist/*.tar.gz dist/*.sha256 --target "$GITHUB_SHA" --generate-notes --prerelease="$PRE"
