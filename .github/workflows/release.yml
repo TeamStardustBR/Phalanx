@@ -1,9 +1,12 @@
 name: Release
 
-# Roda ao enviar uma tag, ex.: git tag v0.1.0 && git push origin v0.1.0
+# Actions > Release > Run workflow
 on:
-  push:
-    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag da release (ex.: v0.1.0). Deve bater com a version do Cargo.toml'
+        required: true
 
 permissions:
   contents: write
@@ -12,8 +15,17 @@ jobs:
   release:
     # 22.04: glibc mais antiga, o binário roda em mais distribuições
     runs-on: ubuntu-22.04
+    env:
+      TAG: ${{ inputs.tag }}
     steps:
       - uses: actions/checkout@v5
+      - name: Conferir a tag
+        run: |
+          versao="v$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
+          [ "$TAG" = "$versao" ] || { echo "::error::a tag deve ser $versao (version do Cargo.toml)"; exit 1; }
+          if git ls-remote --exit-code --tags origin "refs/tags/$TAG"; then
+            echo "::error::a tag $TAG já existe; aumente a version do Cargo.toml"; exit 1
+          fi
       - name: Dependências do sistema
         run: sudo apt-get update && sudo apt-get install -y libwayland-dev libxkbcommon-dev pkg-config
       - name: Rust estável
@@ -24,7 +36,7 @@ jobs:
         run: cargo build --release --locked
       - name: Empacotar
         run: |
-          nome="phalanx-$GITHUB_REF_NAME-linux-x86_64"
+          nome="phalanx-$TAG-linux-x86_64"
           mkdir -p "dist/$nome"
           cp target/release/phalanx-launcher README.md LICENSE assets/AdwaitaSans-LICENSE.txt "dist/$nome/"
           tar -C dist -czf "dist/$nome.tar.gz" "$nome"
@@ -33,4 +45,4 @@ jobs:
         # com arquivos, o gh cria rascunho, envia tudo e só então publica (exigido em release imutável)
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/*.sha256 --verify-tag --generate-notes
+        run: gh release create "$TAG" dist/*.tar.gz dist/*.sha256 --target "$GITHUB_SHA" --generate-notes
