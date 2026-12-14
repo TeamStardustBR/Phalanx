@@ -3,7 +3,7 @@
 //! Uso: phalanx-launcher <slug-do-modpack> [nick] [--dry]
 //!
 //! Fluxo: Modrinth (.mrpack) -> Minecraft vanilla -> perfil Fabric -> java.
-//! Só Linux x86_64, só login offline. Tudo fica em ./run
+//! Linux, Windows e macOS, só login offline. Tudo fica na pasta de dados (ver `paths`).
 use anyhow::{Context, Result, anyhow, bail};
 use futures::{StreamExt, stream};
 use md5::Md5;
@@ -43,7 +43,7 @@ fn set_sub(f: f32) {
     PROGRESS.lock().unwrap().sub = f;
 }
 
-const UA: &str = "phalanx-launcher/0.1 (prototype)";
+const UA: &str = "phalanx-launcher";
 const MC_MANIFEST: &str =
     "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
 const ASSET_BASE: &str = "https://resources.download.minecraft.net";
@@ -198,9 +198,15 @@ fn lib_key(name: &str) -> String {
     }
 }
 
-/// Regras da Mojang, só para Linux x86_64 (a Mojang só usa arch "x86"/"arm64",
-/// então qualquer regra com `arch` não vale aqui). Regras com `features` também não.
+/// Regras da Mojang para este sistema.
 fn rules_allow(rules: Option<&Value>) -> bool {
+    // a Mojang chama o macOS de "osx"
+    rules_allow_on(rules, if cfg!(target_os = "macos") { "osx" } else { std::env::consts::OS })
+}
+
+/// A Mojang só usa `arch` para "x86" (32 bits), então regra com `arch` não vale aqui.
+/// Regras com `features` também não.
+fn rules_allow_on(rules: Option<&Value>, os_name: &str) -> bool {
     let Some(rules) = rules.and_then(|r| r.as_array()) else {
         return true;
     };
@@ -209,7 +215,7 @@ fn rules_allow(rules: Option<&Value>) -> bool {
         let mut m = r.get("features").is_none();
         if let Some(os) = r.get("os") {
             if let Some(n) = os.get("name").and_then(|v| v.as_str()) {
-                m &= n == "linux";
+                m &= n == os_name;
             }
             if os.get("arch").is_some() {
                 m = false;
@@ -634,7 +640,7 @@ pub async fn prepare(o: &PrepareOpts<'_>) -> Result<Launch> {
     set_stage(5, "Preparando o jogo");
     let natives = root.join("natives").join(&mc);
     std::fs::create_dir_all(&natives)?;
-    let sep = ":";
+    let sep = if cfg!(windows) { ";" } else { ":" };
     let mut cp: Vec<String> = classpath.iter().map(|(_, p)| p.display().to_string()).collect();
     cp.push(client_jar.display().to_string());
     let vars: HashMap<&str, String> = HashMap::from([
@@ -651,7 +657,7 @@ pub async fn prepare(o: &PrepareOpts<'_>) -> Result<Launch> {
         ("version_type", "Phalanx".into()),
         ("natives_directory", natives.display().to_string()),
         ("launcher_name", "phalanx-launcher".into()),
-        ("launcher_version", "0.1".into()),
+        ("launcher_version", crate::update::VERSION.into()),
         ("classpath", cp.join(sep)),
         ("classpath_separator", sep.into()),
         ("library_directory", libs_dir.display().to_string()),
@@ -747,6 +753,17 @@ mod tests {
         let status = wait_or_kill(&mut child, &std::sync::atomic::AtomicBool::new(true)).unwrap();
         assert!(!status.success());
         assert!(t0.elapsed() < std::time::Duration::from_secs(5));
+    }
+
+    #[test]
+    fn rules_follow_the_operating_system() {
+        let only = |os: &str| serde_json::json!([{"action": "allow", "os": {"name": os}}]);
+        for os in ["linux", "windows", "osx"] {
+            assert!(rules_allow_on(Some(&only(os)), os));
+        }
+        assert!(!rules_allow_on(Some(&only("linux")), "windows"));
+        assert!(!rules_allow_on(Some(&only("windows")), "osx"));
+        assert!(!rules_allow_on(Some(&serde_json::json!([{"action": "allow", "os": {"arch": "x86"}}])), "linux"));
     }
 
     #[test]

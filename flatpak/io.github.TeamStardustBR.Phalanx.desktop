@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Phalanx
+Comment=Launcher de Minecraft do Stardust RP
+Exec=phalanx-launcher
+Categories=Game;
+Terminal=false

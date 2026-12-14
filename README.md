@@ -2,7 +2,7 @@
 
 Launcher de Minecraft do servidor **Stardust RP**, escrito em Rust com [egui](https://github.com/emilk/egui).
 
-> Protótipo: por enquanto só roda em **Linux x86_64** e só com **login offline**.
+> Protótipo: só com **login offline**. No Windows e no macOS o jogo ainda não foi testado.
 
 ## O que ele faz
 
@@ -11,7 +11,21 @@ Launcher de Minecraft do servidor **Stardust RP**, escrito em Rust com [egui](ht
 - Permite escolher entre Stardust RP e Fabulously Optimized na tela inicial.
 - Desenha a interface com Vulkan e cai para OpenGL se não der.
 
-## Como rodar
+## Instalar
+
+Baixe o arquivo do seu sistema em [Releases](https://github.com/TeamStardustBR/Phalanx/releases):
+
+- **Linux x86_64** (glibc 2.35 ou mais nova), um destes:
+  - Flatpak: `flatpak install --user <arquivo>.flatpak`
+  - Debian/Ubuntu: `sudo apt install ./<arquivo>.deb`
+  - Fedora: `sudo dnf install ./<arquivo>.rpm`
+  - Arch: `sudo pacman -U <arquivo>.pkg.tar.zst`
+- **Windows x86_64:** `.zip`; extraia e abra `phalanx-launcher.exe`.
+- **macOS (Apple Silicon):** `.zip` com o `Phalanx.app`. O app não é assinado pela Apple: se o macOS bloquear, libere em Ajustes do Sistema → Privacidade e Segurança.
+
+O launcher procura atualizações ao abrir e instala sozinho (nos pacotes Linux, o sistema pede a senha; no Flatpak, ele baixa e mostra o comando). Pré-releases só com a opção ligada em Ajustes → Sistema.
+
+## Como rodar do código
 
 Precisa do [Rust](https://rustup.rs) estável e recente.
 
@@ -29,7 +43,11 @@ O formato é `<slug> [nick] [--mc <versão>] [--dry]`.
 
 ## Onde ficam os arquivos
 
-Em `~/.local/share/Phalanx`. Para usar outra pasta, defina `PHALANX_DATA_DIR`.
+- Linux: `~/.local/share/Phalanx` (no Flatpak, `~/.var/app/io.github.TeamStardustBR.Phalanx/data/Phalanx`)
+- Windows: `%APPDATA%\Phalanx`
+- macOS: `~/Library/Application Support/Phalanx`
+
+Para usar outra pasta, defina `PHALANX_DATA_DIR`.
 
 ## Desenvolvimento
 

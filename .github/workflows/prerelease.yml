@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Tag da pré-release (ex.: v0.1.0-beta.1). Começa com a version do Cargo.toml'
+        description: 'Tag da pré-release (ex.: v0.2.0-beta.1); vira a versão do app'
         required: true
 
 permissions:

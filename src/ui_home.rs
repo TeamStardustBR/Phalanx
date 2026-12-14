@@ -112,6 +112,10 @@ impl App {
             }
 
             ui.add_space(12.0);
+            if let Some(m) = crate::update::status().message() {
+                ui.add(egui::Label::new(RichText::new(m).weak()).wrap().selectable(true));
+                ui.add_space(8.0);
+            }
             match &phase {
                 Phase::Working => {
                     let p = launcher::PROGRESS.lock().unwrap().clone();

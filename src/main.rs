@@ -21,6 +21,7 @@ mod ui_home;
 mod ui_library;
 mod ui_profile;
 mod ui_tabs;
+mod update;
 
 use anyhow::{Context, Result, bail};
 use eframe::egui::{self, Color32, RichText, Stroke};
@@ -51,6 +52,8 @@ struct Config {
     distortion: f32,
     /// modpack escolhido na tela inicial (um dos `MODPACKS`)
     modpack: String,
+    /// o atualizador também oferece pré-releases
+    prereleases: bool,
 }
 
 impl Default for Config {
@@ -67,6 +70,7 @@ impl Default for Config {
             reduce_motion: false,
             distortion: 0.7,
             modpack: library::DEFAULT_SLUG.into(),
+            prereleases: false,
         }
     }
 }
@@ -282,6 +286,7 @@ impl App {
             cfg.nick = accounts.active().name.clone();
         }
         setup_fonts(&cc.egui_ctx);
+        update::start(cfg.prereleases, cc.egui_ctx.clone());
         setup_style(&cc.egui_ctx, cfg.accent);
         let cfg_accent = cfg.accent;
         let java_custom = !cfg.java_path.is_empty();
@@ -640,6 +645,12 @@ impl App {
                             }
                         });
                     ui.weak(format!("Em uso agora: {}", ACTIVE_GFX.lock().unwrap()));
+                    ui.add_space(14.0);
+                    ui.label(format!("Phalanx {}", update::VERSION));
+                    glass::toggle(ui, &bd, accent, &mut self.cfg.prereleases, "Receber pré-releases (vale na próxima abertura)");
+                    if let Some(m) = update::status().message() {
+                        ui.add(egui::Label::new(RichText::new(m).weak()).wrap().selectable(true));
+                    }
                 }
             }
         });
@@ -700,6 +711,8 @@ impl eframe::App for App {
             }
         }
         self.poll_install(&ctx);
+        let idle = matches!(*self.phase.lock().unwrap(), Phase::Idle | Phase::Error(_));
+        update::poll(idle, &ctx);
         // resultado do painel "Adicionar" (a thread terminou)
         if let Some(r) = self.add_result.lock().unwrap().take() {
             self.add_busy = false;
