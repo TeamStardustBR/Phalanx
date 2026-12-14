@@ -1,0 +1,36 @@
+name: Release
+
+# Roda ao enviar uma tag, ex.: git tag v0.1.0 && git push origin v0.1.0
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    # 22.04: glibc mais antiga, o binário roda em mais distribuições
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v5
+      - name: Dependências do sistema
+        run: sudo apt-get update && sudo apt-get install -y libwayland-dev libxkbcommon-dev pkg-config
+      - name: Rust estável
+        run: rustup update stable && rustup default stable
+      - name: Testes
+        run: cargo test --locked
+      - name: Compilar
+        run: cargo build --release --locked
+      - name: Empacotar
+        run: |
+          nome="phalanx-$GITHUB_REF_NAME-linux-x86_64"
+          mkdir -p "dist/$nome"
+          cp target/release/phalanx-launcher README.md LICENSE assets/AdwaitaSans-LICENSE.txt "dist/$nome/"
+          tar -C dist -czf "dist/$nome.tar.gz" "$nome"
+          (cd dist && sha256sum "$nome.tar.gz" > "$nome.tar.gz.sha256")
+      - name: Publicar release
+        # com arquivos, o gh cria rascunho, envia tudo e só então publica (exigido em release imutável)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/*.sha256 --verify-tag --generate-notes
