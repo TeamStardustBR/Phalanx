@@ -139,6 +139,11 @@ fn detect() -> Option<Kind> {
         .map(|(_, _, kind)| kind)
 }
 
+/// Escolha inicial sobre pré-releases: ligada para quem baixou uma. `None` = compilado à mão, não decide.
+pub fn installed_is_prerelease() -> Option<bool> {
+    RELEASE.map(|v| v.contains('-'))
+}
+
 /// Procura e baixa em segundo plano. Compilação sem versão de release não se atualiza.
 pub fn start(prereleases: bool, ctx: eframe::egui::Context) {
     let Some(current) = RELEASE.and_then(|v| Version::parse(v).ok()) else {

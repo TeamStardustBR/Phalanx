@@ -23,7 +23,7 @@ Baixe o arquivo do seu sistema em [Releases](https://github.com/TeamStardustBR/P
 - **Windows x86_64:** `.zip`; extraia e abra `phalanx-launcher.exe`.
 - **macOS (Apple Silicon):** `.zip` com o `Phalanx.app`. O app não é assinado pela Apple: se o macOS bloquear, libere em Ajustes do Sistema → Privacidade e Segurança.
 
-O launcher procura atualizações ao abrir e instala sozinho (nos pacotes Linux, o sistema pede a senha; no Flatpak, ele baixa e mostra o comando). Pré-releases só com a opção ligada em Ajustes → Sistema.
+O launcher procura atualizações ao abrir e instala sozinho (nos pacotes Linux, o sistema pede a senha; no Flatpak, ele baixa e mostra o comando). A opção de receber pré-releases (Ajustes → Sistema) já vem ligada para quem instalou uma pré-release e desligada para quem instalou uma release.
 
 ## Como rodar do código
 

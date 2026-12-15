@@ -52,8 +52,8 @@ struct Config {
     distortion: f32,
     /// modpack escolhido na tela inicial (um dos `MODPACKS`)
     modpack: String,
-    /// o atualizador também oferece pré-releases
-    prereleases: bool,
+    /// o atualizador também oferece pré-releases; vazio até a primeira abertura de uma versão publicada
+    prereleases: Option<bool>,
 }
 
 impl Default for Config {
@@ -70,7 +70,7 @@ impl Default for Config {
             reduce_motion: false,
             distortion: 0.7,
             modpack: library::DEFAULT_SLUG.into(),
-            prereleases: false,
+            prereleases: None,
         }
     }
 }
@@ -286,7 +286,14 @@ impl App {
             cfg.nick = accounts.active().name.clone();
         }
         setup_fonts(&cc.egui_ctx);
-        update::start(cfg.prereleases, cc.egui_ctx.clone());
+        if cfg.prereleases.is_none() {
+            // grava na primeira vez: depois de atualizar para uma release, o testador continua recebendo betas
+            cfg.prereleases = update::installed_is_prerelease();
+            if cfg.prereleases.is_some() {
+                save_config(&cfg);
+            }
+        }
+        update::start(cfg.prereleases.unwrap_or(false), cc.egui_ctx.clone());
         setup_style(&cc.egui_ctx, cfg.accent);
         let cfg_accent = cfg.accent;
         let java_custom = !cfg.java_path.is_empty();
@@ -647,7 +654,10 @@ impl App {
                     ui.weak(format!("Em uso agora: {}", ACTIVE_GFX.lock().unwrap()));
                     ui.add_space(14.0);
                     ui.label(format!("Phalanx {}", update::VERSION));
-                    glass::toggle(ui, &bd, accent, &mut self.cfg.prereleases, "Receber pré-releases (vale na próxima abertura)");
+                    let mut pre = self.cfg.prereleases.unwrap_or(false);
+                    if glass::toggle(ui, &bd, accent, &mut pre, "Receber pré-releases (vale na próxima abertura)").changed() {
+                        self.cfg.prereleases = Some(pre);
+                    }
                     if let Some(m) = update::status().message() {
                         ui.add(egui::Label::new(RichText::new(m).weak()).wrap().selectable(true));
                     }
