@@ -19,6 +19,7 @@ pacote() {
         "${deps[@]}" \
         "$binario=/usr/bin/phalanx-launcher" \
         "flatpak/$id.desktop=/usr/share/applications/$id.desktop" \
+        "assets/icon.svg=/usr/share/icons/hicolor/scalable/apps/$id.svg" \
         "LICENSE=/usr/share/licenses/phalanx-launcher/LICENSE" \
         "assets/AdwaitaSans-LICENSE.txt=/usr/share/licenses/phalanx-launcher/AdwaitaSans-LICENSE.txt"
 }

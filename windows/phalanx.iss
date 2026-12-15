@@ -13,6 +13,7 @@ DisableProgramGroupPage=yes
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 UninstallDisplayIcon={app}\phalanx-launcher.exe
+SetupIconFile=icon.ico
 OutputDir=..\dist
 OutputBaseFilename=phalanx-v{#Versao}-windows-x86_64-setup
 

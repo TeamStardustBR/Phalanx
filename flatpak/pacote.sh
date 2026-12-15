@@ -11,6 +11,7 @@ trap 'rm -rf "$d"' EXIT
 flatpak build-init "$d/app" "$id" org.freedesktop.Platform org.freedesktop.Platform "$runtime"
 install -Dm755 "$1" "$d/app/files/bin/phalanx-launcher"
 install -Dm644 "flatpak/$id.desktop" "$d/app/files/share/applications/$id.desktop"
+install -Dm644 assets/icon.svg "$d/app/files/share/icons/hicolor/scalable/apps/$id.svg"
 install -Dm644 -t "$d/app/files/share/licenses/$id" LICENSE assets/AdwaitaSans-LICENSE.txt
 # x11 (e não fallback-x11): a janela do jogo usa X11 mesmo em sessão Wayland
 flatpak build-finish "$d/app" --command=phalanx-launcher \

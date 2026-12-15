@@ -3,5 +3,6 @@ Type=Application
 Name=Phalanx
 Comment=Launcher de Minecraft do Stardust RP
 Exec=phalanx-launcher
+Icon=io.github.TeamStardustBR.Phalanx
 Categories=Game;
 Terminal=false

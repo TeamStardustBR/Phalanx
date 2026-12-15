@@ -980,7 +980,10 @@ fn run_window(gfx: Gfx) -> eframe::Result<()> {
     let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size(test_size().unwrap_or([940.0, 600.0]))
-            .with_min_inner_size([760.0, 460.0]),
+            .with_min_inner_size([760.0, 460.0])
+            // no Wayland o ícone vem do .desktop com o mesmo nome do app_id
+            .with_app_id("io.github.TeamStardustBR.Phalanx")
+            .with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).expect("assets/icon.png é um PNG válido")),
         ..Default::default()
     };
     match gfx {
