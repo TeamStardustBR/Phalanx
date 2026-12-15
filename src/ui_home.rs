@@ -112,7 +112,8 @@ impl App {
             }
 
             ui.add_space(12.0);
-            if let Some(m) = crate::update::status().message() {
+            let update = crate::update::status();
+            if let Some(m) = update.message().filter(|_| !matches!(update, crate::update::Status::Checked(_))) {
                 ui.add(egui::Label::new(RichText::new(m).weak()).wrap().selectable(true));
                 ui.add_space(8.0);
             }

@@ -1,7 +1,6 @@
 //! Procura uma versão nova nas releases do GitHub, baixa (conferindo o SHA-256) e instala.
 use anyhow::{Context, Result, bail};
 use semver::Version;
-use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
     io::Read,
@@ -18,7 +17,8 @@ pub const VERSION: &str = match RELEASE {
     None => env!("CARGO_PKG_VERSION"),
 };
 
-const API: &str = "https://api.github.com/repos/TeamStardustBR/Phalanx/releases?per_page=20";
+/// Feed das releases, e não a API: sem login ela aceita só 60 consultas por hora por IP.
+const FEED: &str = "https://github.com/TeamStardustBR/Phalanx/releases.atom";
 /// Todo arquivo baixado precisa começar assim.
 const DOWNLOADS: &str = "https://github.com/TeamStardustBR/Phalanx/releases/download/";
 
@@ -59,6 +59,8 @@ pub enum Status {
     /// o jogador precisa terminar (Flatpak, compilação própria)
     Manual(String),
     Failed(String),
+    /// resultado sem novidade: só aparece em Ajustes
+    Checked(String),
 }
 
 impl Status {
@@ -69,7 +71,7 @@ impl Status {
             Status::Ready(v, _) => format!("Atualização {v} pronta: instala quando o jogo estiver fechado."),
             Status::Installing(v) => format!("Instalando a atualização {v}…"),
             Status::Restart(v) => format!("Atualização {v} instalada: o launcher vai reabrir."),
-            Status::Manual(m) => m.clone(),
+            Status::Manual(m) | Status::Checked(m) => m.clone(),
             Status::Failed(e) => format!("Não consegui atualizar: {e}"),
         })
     }
@@ -86,39 +88,14 @@ fn set(s: Status, ctx: &eframe::egui::Context) {
     ctx.request_repaint();
 }
 
-#[derive(Deserialize)]
-struct Release {
-    tag_name: String,
-    #[serde(default)]
-    draft: bool,
-    #[serde(default)]
-    prerelease: bool,
-    #[serde(default)]
-    assets: Vec<Asset>,
-}
-
-#[derive(Deserialize)]
-struct Asset {
-    name: String,
-    browser_download_url: String,
-}
-
-/// A release mais nova que `current`, respeitando a escolha sobre pré-releases.
-fn newest<'a>(releases: &'a [Release], current: &Version, prereleases: bool) -> Option<(Version, &'a Release)> {
-    releases
-        .iter()
-        .filter(|r| !r.draft && (prereleases || !r.prerelease))
-        .filter_map(|r| Some((Version::parse(r.tag_name.strip_prefix('v')?).ok()?, r)))
-        .filter(|(v, _)| v > current && (prereleases || v.pre.is_empty()))
-        .max_by(|a, b| a.0.cmp(&b.0))
-}
-
-fn asset_url<'a>(release: &'a Release, name: &str) -> Result<&'a str> {
-    let url = &release.assets.iter().find(|a| a.name == name).with_context(|| format!("a release não tem {name}"))?.browser_download_url;
-    if !url.starts_with(DOWNLOADS) || url.contains("..") {
-        bail!("endereço de download inesperado: {url}");
-    }
-    Ok(url)
+/// A versão mais nova que `current` no feed, respeitando a escolha sobre pré-releases.
+/// Pré-release é a versão com sufixo (`-beta.1`): o workflow garante isso.
+fn newest(feed: &str, current: &Version, prereleases: bool) -> Option<Version> {
+    feed.split("/releases/tag/v")
+        .skip(1)
+        .filter_map(|rest| Version::parse(rest.split('"').next()?).ok())
+        .filter(|v| v > current && (prereleases || v.pre.is_empty()))
+        .max()
 }
 
 /// Confere `data` contra a linha de `name` no arquivo SHA256SUMS.
@@ -174,7 +151,7 @@ pub fn start(prereleases: bool, ctx: eframe::egui::Context) {
             .and_then(|rt| rt.block_on(download(&current, prereleases, &ctx)));
         match result {
             Ok(Some(s)) => set(s, &ctx),
-            Ok(None) => set(Status::Idle, &ctx),
+            Ok(None) => set(Status::Checked("Você está na versão mais nova.".into()), &ctx),
             Err(e) => set(Status::Failed(format!("{e:#}")), &ctx),
         }
     });
@@ -182,12 +159,13 @@ pub fn start(prereleases: bool, ctx: eframe::egui::Context) {
 
 async fn download(current: &Version, prereleases: bool, ctx: &eframe::egui::Context) -> Result<Option<Status>> {
     let client = crate::launcher::http_client()?;
-    // falha só na consulta (sem internet, limite do GitHub) não merece aviso a cada abertura
-    let Ok(response) = client.get(API).send().await.and_then(|r| r.error_for_status()) else {
-        return Ok(None);
+    // falha só na consulta (sem internet) não é problema do jogador: fica em Ajustes
+    let feed = async { client.get(FEED).send().await?.error_for_status()?.text().await }.await;
+    let feed = match feed {
+        Ok(f) => f,
+        Err(e) => return Ok(Some(Status::Checked(format!("Não consegui procurar atualizações: {e}")))),
     };
-    let releases: Vec<Release> = response.json().await?;
-    let Some((version, release)) = newest(&releases, current, prereleases) else {
+    let Some(version) = newest(&feed, current, prereleases) else {
         return Ok(None);
     };
     let v = version.to_string();
@@ -197,8 +175,9 @@ async fn download(current: &Version, prereleases: bool, ctx: &eframe::egui::Cont
     set(Status::Downloading(v.clone()), ctx);
     let name = kind.asset(&version);
     let get = |url: String| async { client.get(url).send().await?.error_for_status()?.bytes().await };
-    let sums = get(asset_url(release, "SHA256SUMS")?.to_string()).await?;
-    let data = get(asset_url(release, &name)?.to_string()).await?;
+    let base = format!("{DOWNLOADS}v{version}");
+    let sums = get(format!("{base}/SHA256SUMS")).await?;
+    let data = get(format!("{base}/{name}")).await?;
     verify(std::str::from_utf8(&sums)?, &name, &data)?;
 
     let dir = crate::paths::data_dir().join("cache").join("update");
@@ -339,18 +318,17 @@ fn cleanup() {
 mod tests {
     use super::*;
 
-    fn release(tag: &str, prerelease: bool) -> Release {
-        Release { tag_name: tag.into(), draft: false, prerelease, assets: vec![] }
-    }
-
     #[test]
     fn newest_respects_the_prerelease_choice() {
-        let list = [release("v0.1.0", false), release("v0.2.0", false), release("v0.3.0-beta.2", true), release("lixo", false)];
+        let feed: String = ["v0.1.0", "v0.2.0", "v0.3.0-beta.2", "vlixo"]
+            .iter()
+            .map(|t| format!(r#"<link href="https://github.com/o/r/releases/tag/{t}"/>"#))
+            .collect();
         let now = Version::parse("0.1.0").unwrap();
-        let pick = |pre| newest(&list, &now, pre).map(|(v, _)| v.to_string());
+        let pick = |pre| newest(&feed, &now, pre).map(|v| v.to_string());
         assert_eq!(pick(false).as_deref(), Some("0.2.0"));
         assert_eq!(pick(true).as_deref(), Some("0.3.0-beta.2"));
-        assert!(newest(&list, &Version::parse("0.3.0").unwrap(), true).is_none(), "nunca volta de versão");
+        assert!(newest(&feed, &Version::parse("0.3.0").unwrap(), true).is_none(), "nunca volta de versão");
     }
 
     #[test]
@@ -359,18 +337,6 @@ mod tests {
         assert!(verify(&sums, "a.zip", b"ok").is_ok());
         assert!(verify(&sums, "a.zip", b"outro").is_err());
         assert!(verify(&sums, "b.zip", b"ok").is_err());
-    }
-
-    #[test]
-    fn downloads_only_from_this_repository() {
-        let mut r = release("v1.0.0", false);
-        r.assets = vec![
-            Asset { name: "bom".into(), browser_download_url: format!("{DOWNLOADS}v1.0.0/bom") },
-            Asset { name: "ruim".into(), browser_download_url: "https://exemplo.com/ruim".into() },
-        ];
-        assert!(asset_url(&r, "bom").is_ok());
-        assert!(asset_url(&r, "ruim").is_err());
-        assert!(asset_url(&r, "nada").is_err());
     }
 
     #[test]
