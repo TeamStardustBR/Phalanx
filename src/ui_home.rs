@@ -18,6 +18,7 @@ impl App {
 
         let mut open = None;
         ui.horizontal(|ui| {
+            ui.weak(format!("Phalanx {}", crate::update::VERSION));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if glass::gear_button(ui, &bd, "Ajustes").clicked() {
                     open = Some(Page::Settings);
