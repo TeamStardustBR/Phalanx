@@ -334,6 +334,9 @@ mod tests {
         assert_eq!(pick(false).as_deref(), Some("0.2.0"));
         assert_eq!(pick(true).as_deref(), Some("0.3.0-beta.2"));
         assert!(newest(&feed, &Version::parse("0.3.0").unwrap(), true).is_none(), "nunca volta de versão");
+        // saiu a release da beta instalada e também uma beta mais nova: vai direto para a beta
+        let beta = Version::parse("0.2.0-beta.1").unwrap();
+        assert_eq!(newest(&feed, &beta, true).map(|v| v.to_string()).as_deref(), Some("0.3.0-beta.2"));
     }
 
     #[test]
