@@ -716,6 +716,9 @@ pub fn run_game(l: &Launch, log: Option<&Path>) -> Result<std::process::ExitStat
     if let Some(p) = log {
         let f = std::fs::File::create(p)?;
         cmd.stdout(Stdio::from(f.try_clone()?)).stderr(Stdio::from(f));
+        // a saída vai para o arquivo: o java.exe não precisa (nem deve) abrir um terminal
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000); // CREATE_NO_WINDOW
     }
     cmd.spawn()
         .and_then(|mut child| wait_or_kill(&mut child, &STOP_GAME))

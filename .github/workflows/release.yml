@@ -78,13 +78,13 @@ jobs:
       - name: Empacotar (.deb, .rpm, pacman)
         if: runner.os == 'Linux'
         run: linux/pacotes.sh target/release/phalanx-launcher "$TAG" dist
-      - name: Empacotar (Windows)
+      - name: Empacotar (instalador do Windows)
         if: runner.os == 'Windows'
+        shell: pwsh
         run: |
-          nome="phalanx-$TAG-windows-x86_64"
-          mkdir -p "dist/$nome"
-          cp target/release/phalanx-launcher.exe README.md LICENSE assets/AdwaitaSans-LICENSE.txt "dist/$nome/"
-          (cd dist && 7z a "$nome.zip" "$nome" && rm -r "$nome")
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          & $iscc "/DVersao=$($env:TAG.Substring(1))" windows\phalanx.iss
       - name: Empacotar (macOS)
         if: runner.os == 'macOS'
         run: |

@@ -3,7 +3,6 @@ use anyhow::{Context, Result, bail};
 use semver::Version;
 use sha2::{Digest, Sha256};
 use std::{
-    io::Read,
     path::{Path, PathBuf},
     process::Command,
     sync::Mutex,
@@ -35,7 +34,7 @@ enum Kind {
 impl Kind {
     fn asset(self, v: &Version) -> String {
         let end = match self {
-            Kind::Windows => "windows-x86_64.zip",
+            Kind::Windows => "windows-x86_64-setup.exe",
             Kind::Mac => "macos-arm64.zip",
             Kind::Deb => "linux-x86_64.deb",
             Kind::Rpm => "linux-x86_64.rpm",
@@ -70,7 +69,7 @@ impl Status {
             Status::Downloading(v) => format!("Baixando a atualização {v}…"),
             Status::Ready(v, _) => format!("Atualização {v} pronta: instala quando o jogo estiver fechado."),
             Status::Installing(v) => format!("Instalando a atualização {v}…"),
-            Status::Restart(v) => format!("Atualização {v} instalada: o launcher vai reabrir."),
+            Status::Restart(v) => format!("Atualização {v}: o launcher vai fechar e reabrir."),
             Status::Manual(m) | Status::Checked(m) => m.clone(),
             Status::Failed(e) => format!("Não consegui atualizar: {e}"),
         })
@@ -120,10 +119,11 @@ fn mac_bundle(exe: &Path) -> Option<&Path> {
 
 /// Como este launcher foi instalado; `None` = não dá para saber.
 fn detect() -> Option<Kind> {
-    if cfg!(windows) {
-        return Some(Kind::Windows);
-    }
     let exe = std::env::current_exe().ok()?;
+    if cfg!(windows) {
+        // o desinstalador ao lado do .exe marca uma cópia posta pelo instalador
+        return exe.with_file_name("unins000.exe").exists().then_some(Kind::Windows);
+    }
     if cfg!(target_os = "macos") {
         return mac_bundle(&exe).map(|_| Kind::Mac);
     }
@@ -230,10 +230,8 @@ static INSTALLED: Mutex<Option<PathBuf>> = Mutex::new(None);
 fn install(file: &Path) -> Result<()> {
     let exe = std::env::current_exe()?;
     match detect().context("instalação desconhecida")? {
-        Kind::Windows => {
-            swap_exe(file, &exe)?;
-            *INSTALLED.lock().unwrap() = Some(exe);
-        }
+        // o instalador só roda na saída: ele precisa do launcher fechado
+        Kind::Windows => *INSTALLED.lock().unwrap() = Some(file.to_path_buf()),
         Kind::Mac => {
             let app = mac_bundle(&exe).context("app não encontrado")?;
             swap_app(file, app)?;
@@ -260,30 +258,11 @@ fn relaunch() -> Result<()> {
     let path = INSTALLED.lock().unwrap().clone().context("nada instalado")?;
     if cfg!(target_os = "macos") {
         Command::new("open").arg("-n").arg(path).spawn()?;
+    } else if cfg!(windows) {
+        // o instalador troca o programa e reabre
+        Command::new(path).args(["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"]).spawn()?;
     } else {
         Command::new(path).spawn()?;
-    }
-    Ok(())
-}
-
-/// Windows deixa renomear (não apagar) o programa aberto: o atual vira `.old` e o novo toma o lugar.
-fn swap_exe(zip: &Path, exe: &Path) -> Result<()> {
-    let mut archive = zip::ZipArchive::new(std::fs::File::open(zip)?)?;
-    let name = archive
-        .file_names()
-        .filter_map(|n| n.ok())
-        .find(|n| n.ends_with("/phalanx-launcher.exe"))
-        .context("o .zip não tem o phalanx-launcher.exe")?
-        .to_string();
-    let mut bytes = Vec::new();
-    archive.by_name(&name)?.read_to_end(&mut bytes)?;
-    let (new, old) = (exe.with_extension("new"), exe.with_extension("old"));
-    std::fs::write(&new, bytes).context("sem permissão para escrever na pasta do launcher")?;
-    let _ = std::fs::remove_file(&old);
-    std::fs::rename(exe, &old)?;
-    if let Err(e) = std::fs::rename(&new, exe) {
-        std::fs::rename(&old, exe)?;
-        return Err(e.into());
     }
     Ok(())
 }
@@ -312,9 +291,7 @@ fn swap_app(zip: &Path, app: &Path) -> Result<()> {
 fn cleanup() {
     let _ = std::fs::remove_dir_all(crate::paths::data_dir().join("cache").join("update"));
     let Ok(exe) = std::env::current_exe() else { return };
-    if cfg!(windows) {
-        let _ = std::fs::remove_file(exe.with_extension("old"));
-    } else if let Some(parent) = mac_bundle(&exe).and_then(Path::parent) {
+    if let Some(parent) = mac_bundle(&exe).and_then(Path::parent) {
         let _ = std::fs::remove_dir_all(parent.join(".phalanx-old"));
     }
 }
@@ -345,20 +322,5 @@ mod tests {
         assert!(verify(&sums, "a.zip", b"ok").is_ok());
         assert!(verify(&sums, "a.zip", b"outro").is_err());
         assert!(verify(&sums, "b.zip", b"ok").is_err());
-    }
-
-    #[test]
-    fn windows_swap_keeps_the_old_exe_aside() {
-        let t = tempfile::tempdir().unwrap();
-        let zip_path = t.path().join("p.zip");
-        let mut w = zip::ZipWriter::new(std::fs::File::create(&zip_path).unwrap());
-        w.start_file("phalanx/phalanx-launcher.exe", zip::write::SimpleFileOptions::default()).unwrap();
-        std::io::Write::write_all(&mut w, b"novo").unwrap();
-        w.finish().unwrap();
-        let exe = t.path().join("phalanx-launcher.exe");
-        std::fs::write(&exe, b"velho").unwrap();
-        swap_exe(&zip_path, &exe).unwrap();
-        assert_eq!(std::fs::read(&exe).unwrap(), b"novo");
-        assert_eq!(std::fs::read(exe.with_extension("old")).unwrap(), b"velho");
     }
 }

@@ -2,6 +2,9 @@
 //!
 //! Sem argumentos: abre a janela.
 //! Com argumentos (modo terminal): phalanx-launcher <slug> [nick] [--mc 1.21.4] [--dry]
+// no Windows publicado, o launcher é um programa de janela: sem terminal atrás dele
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod accounts;
 mod fmt;
 mod glass;
@@ -900,6 +903,15 @@ async fn cli(mut args: Vec<String>) -> Result<()> {
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if !args.is_empty() {
+        // o modo terminal volta a escrever no terminal de onde foi chamado
+        #[cfg(windows)]
+        {
+            unsafe extern "system" {
+                fn AttachConsole(process_id: u32) -> i32;
+            }
+            // SAFETY: função do kernel32 sem ponteiros; falhar (não há terminal) não tem efeito
+            unsafe { AttachConsole(u32::MAX) };
+        }
         return tokio::runtime::Runtime::new()?.block_on(cli(args));
     }
     // PHALANX_RENDERER (auto|vulkan|opengl) tem prioridade sobre o config.json, para testes
