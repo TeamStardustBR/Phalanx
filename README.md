@@ -21,7 +21,6 @@ Baixe o arquivo do seu sistema em [Releases](https://github.com/TeamStardustBR/P
   - Fedora: `sudo dnf install ./<arquivo>.rpm`
   - Arch: `sudo pacman -U <arquivo>.pkg.tar.zst`
 - **Windows x86_64:** rode o instalador `-setup.exe` (não pede administrador). Ele não é assinado: se o SmartScreen avisar, clique em "Mais informações" → "Executar assim mesmo".
-- **macOS (Apple Silicon):** `.zip` com o `Phalanx.app`. O app não é assinado pela Apple: se o macOS bloquear, libere em Ajustes do Sistema → Privacidade e Segurança.
 
 O launcher procura atualizações ao abrir e instala sozinho (nos pacotes Linux, o sistema pede a senha; no Flatpak, ele baixa e mostra o comando). A opção de receber pré-releases (Ajustes → Sistema) já vem ligada para quem instalou uma pré-release e desligada para quem instalou uma release.
 
