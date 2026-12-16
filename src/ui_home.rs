@@ -23,6 +23,19 @@ impl App {
                 if glass::gear_button(ui, &bd, "Ajustes").clicked() {
                     open = Some(Page::Settings);
                 }
+                let repo = "https://github.com/TeamStardustBR/Phalanx";
+                let mut url = None;
+                if glass::button(ui, &bd, "Reportar bug", vec2(130.0, 40.0), 14.0, None, true).clicked() {
+                    url = Some(format!("{repo}/issues/new"));
+                }
+                if glass::button(ui, &bd, "GitHub", vec2(90.0, 40.0), 14.0, None, true).clicked() {
+                    url = Some(repo.to_string());
+                }
+                if let Some(url) = url {
+                    if let Err(e) = std::process::Command::new(crate::ui_detail::opener_command(std::env::consts::OS)).arg(&url).spawn() {
+                        eprintln!("não consegui abrir {url}: {e}");
+                    }
+                }
             });
         });
         ui.add_space(10.0);
