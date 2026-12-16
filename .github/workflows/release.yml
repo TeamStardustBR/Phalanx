@@ -43,7 +43,7 @@ jobs:
     strategy:
       matrix:
         # 22.04: glibc mais antiga que a do runtime do Flatpak
-        os: [ubuntu-22.04, windows-latest, macos-latest]
+        os: [ubuntu-22.04, windows-latest]
     runs-on: ${{ matrix.os }}
     env:
       TAG: ${{ inputs.tag }}
@@ -85,29 +85,6 @@ jobs:
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
           & $iscc "/DVersao=$($env:TAG.Substring(1))" windows\phalanx.iss
-      - name: Empacotar (macOS)
-        if: runner.os == 'macOS'
-        run: |
-          app=dist/Phalanx.app/Contents
-          mkdir -p "$app/MacOS" "$app/Resources"
-          cp target/release/phalanx-launcher "$app/MacOS/"
-          cp LICENSE assets/AdwaitaSans-LICENSE.txt "$app/Resources/"
-          sips -s format icns assets/icon.png --out "$app/Resources/icon.icns"
-          cat > "$app/Info.plist" <<PLIST
-          <?xml version="1.0" encoding="UTF-8"?>
-          <plist version="1.0"><dict>
-            <key>CFBundleName</key><string>Phalanx</string>
-            <key>CFBundleIconFile</key><string>icon</string>
-            <key>CFBundleExecutable</key><string>phalanx-launcher</string>
-            <key>CFBundleIdentifier</key><string>io.github.TeamStardustBR.Phalanx</string>
-            <key>CFBundlePackageType</key><string>APPL</string>
-            <key>CFBundleShortVersionString</key><string>${TAG#v}</string>
-            <key>NSHighResolutionCapable</key><true/>
-          </dict></plist>
-          PLIST
-          codesign --force --sign - dist/Phalanx.app
-          ditto -c -k --keepParent dist/Phalanx.app "dist/phalanx-$TAG-macos-arm64.zip"
-          rm -r dist/Phalanx.app
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.os }}
