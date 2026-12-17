@@ -50,8 +50,8 @@ pub enum Status {
     #[default]
     Idle,
     Downloading(String),
-    /// baixado e conferido; falta instalar
-    Ready(String, PathBuf),
+    /// baixado e conferido (com o sha256 que bateu); falta instalar
+    Ready(String, PathBuf, String),
     Installing(String),
     /// instalado; falta reabrir
     Restart(String),
@@ -67,7 +67,7 @@ impl Status {
         Some(match self {
             Status::Idle => return None,
             Status::Downloading(v) => format!("Baixando a atualização {v}…"),
-            Status::Ready(v, _) => format!("Atualização {v} pronta: instala quando o jogo estiver fechado."),
+            Status::Ready(v, ..) => format!("Atualização {v} pronta: instala quando o jogo estiver fechado."),
             Status::Installing(v) => format!("Instalando a atualização {v}…"),
             Status::Restart(v) => format!("Atualização {v}: o launcher vai fechar e reabrir."),
             Status::Manual(m) | Status::Checked(m) => m.clone(),
@@ -98,17 +98,18 @@ fn newest(feed: &str, current: &Version, prereleases: bool) -> Option<Version> {
 }
 
 /// Confere `data` contra a linha de `name` no arquivo SHA256SUMS.
-fn verify(sums: &str, name: &str, data: &[u8]) -> Result<()> {
+fn verify(sums: &str, name: &str, data: &[u8]) -> Result<String> {
     let want = sums
         .lines()
         .filter_map(|l| l.split_once(char::is_whitespace))
         .find(|(_, n)| n.trim().trim_start_matches('*') == name)
         .with_context(|| format!("SHA256SUMS não lista {name}"))?
         .0;
-    if !hex::encode(Sha256::digest(data)).eq_ignore_ascii_case(want) {
+    let got = hex::encode(Sha256::digest(data));
+    if !got.eq_ignore_ascii_case(want) {
         bail!("o arquivo baixado não confere com o SHA256SUMS");
     }
-    Ok(())
+    Ok(got)
 }
 
 /// Pasta `Phalanx.app` que contém o executável, se houver.
@@ -183,7 +184,7 @@ async fn download(current: &Version, prereleases: bool, ctx: &eframe::egui::Cont
     let base = format!("{DOWNLOADS}v{version}");
     let sums = get(format!("{base}/SHA256SUMS")).await?;
     let data = get(format!("{base}/{name}")).await?;
-    verify(std::str::from_utf8(&sums)?, &name, &data)?;
+    let sha256 = verify(std::str::from_utf8(&sums)?, &name, &data)?;
 
     let dir = crate::paths::data_dir().join("cache").join("update");
     std::fs::create_dir_all(&dir)?;
@@ -194,7 +195,7 @@ async fn download(current: &Version, prereleases: bool, ctx: &eframe::egui::Cont
             "Versão {v} baixada. Para instalar, rode no terminal: flatpak install --user --reinstall \"{}\"",
             file.display()
         )),
-        _ => Status::Ready(v, file),
+        _ => Status::Ready(v, file, sha256),
     }))
 }
 
@@ -204,10 +205,10 @@ pub fn poll(idle: bool, ctx: &eframe::egui::Context) {
         return;
     }
     match status() {
-        Status::Ready(v, file) => {
+        Status::Ready(v, file, sha256) => {
             set(Status::Installing(v.clone()), ctx);
             let ctx = ctx.clone();
-            std::thread::spawn(move || match install(&file) {
+            std::thread::spawn(move || match install(&file, &sha256) {
                 Ok(()) => set(Status::Restart(v), &ctx),
                 Err(e) => set(Status::Failed(format!("{e:#}")), &ctx),
             });
@@ -227,7 +228,7 @@ pub fn poll(idle: bool, ctx: &eframe::egui::Context) {
 /// Caminho do executável guardado antes da troca (depois dela o sistema já não sabe o nome certo).
 static INSTALLED: Mutex<Option<PathBuf>> = Mutex::new(None);
 
-fn install(file: &Path) -> Result<()> {
+fn install(file: &Path, sha256: &str) -> Result<()> {
     let exe = std::env::current_exe()?;
     match detect().context("instalação desconhecida")? {
         // o instalador só roda na saída: ele precisa do launcher fechado
@@ -243,7 +244,10 @@ fn install(file: &Path) -> Result<()> {
                 Kind::Rpm => &["dnf", "install", "-y"],
                 _ => &["pacman", "-U", "--noconfirm"],
             };
-            let status = Command::new("pkexec").args(args).arg(file).status().context("não consegui abrir o pkexec")?;
+            let status = checked_install(&["pkexec", "/bin/sh"], file, sha256, args).status().context("não consegui abrir o pkexec")?;
+            if status.code() == Some(3) {
+                bail!("o pacote foi alterado depois de baixado e não foi instalado");
+            }
             if !status.success() {
                 bail!("a instalação foi cancelada ou falhou ({status})");
             }
@@ -252,6 +256,27 @@ fn install(file: &Path) -> Result<()> {
         Kind::Flatpak => bail!("o Flatpak é atualizado pelo terminal"),
     }
     Ok(())
+}
+
+/// Roda como root. O pacote esperou numa pasta em que qualquer programa do usuário (um mod do jogo)
+/// escreve, então ele é copiado para uma pasta só do root e é a cópia que se confere e se instala.
+/// A pasta só fica legível depois de conferida (o apt lê o pacote com outro usuário).
+const CHECKED_INSTALL: &str = r#"set -eu
+src=$1 sha=$2
+shift 2
+dir=$(mktemp -d)
+trap 'rm -rf "$dir"' EXIT
+copy=$dir/${src##*/}
+cp -- "$src" "$copy"
+printf '%s  %s\n' "$sha" "$copy" | sha256sum -c --status || exit 3
+chmod 755 "$dir"
+"$@" "$copy"
+"#;
+
+fn checked_install(shell: &[&str], file: &Path, sha256: &str, installer: &[&str]) -> Command {
+    let mut c = Command::new(shell[0]);
+    c.args(&shell[1..]).args(["-c", CHECKED_INSTALL, "sh"]).arg(file).arg(sha256).args(installer);
+    c
 }
 
 fn relaunch() -> Result<()> {
@@ -314,6 +339,31 @@ mod tests {
         // saiu a release da beta instalada e também uma beta mais nova: vai direto para a beta
         let beta = Version::parse("0.2.0-beta.1").unwrap();
         assert_eq!(newest(&feed, &beta, true).map(|v| v.to_string()).as_deref(), Some("0.3.0-beta.2"));
+    }
+
+    // o mesmo comando que o pkexec roda, sem o pkexec
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn root_install_uses_a_checked_copy_and_refuses_a_swapped_package() {
+        let d = tempfile::tempdir().unwrap();
+        let (pkg, out) = (d.path().join("p.pkg.tar.zst"), d.path().join("instalado"));
+        let sha = hex::encode(Sha256::digest(b"ok"));
+        let fake = ["sh", "-c", r#"printf '%s\n' "$2" > "$1"; cat "$2" >> "$1""#, "sh", out.to_str().unwrap()];
+        let run = || checked_install(&["/bin/sh"], &pkg, &sha, &fake).status().unwrap();
+
+        std::fs::write(&pkg, b"ok").unwrap();
+        assert!(run().success());
+        let got = std::fs::read_to_string(&out).unwrap();
+        let (path, content) = got.split_once('\n').unwrap();
+        assert_eq!(content, "ok");
+        assert_ne!(Path::new(path), pkg, "o instalador recebe a cópia, não o arquivo da pasta do usuário");
+        assert!(path.ends_with("/p.pkg.tar.zst"), "com o nome original: o pacman e o dnf olham a extensão");
+        assert!(!Path::new(path).exists(), "a cópia é apagada no fim");
+
+        std::fs::remove_file(&out).unwrap();
+        std::fs::write(&pkg, b"trocado por um mod").unwrap();
+        assert!(!run().success());
+        assert!(!out.exists(), "o instalador não pode nem rodar");
     }
 
     #[test]
