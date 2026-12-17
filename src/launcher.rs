@@ -11,7 +11,7 @@ use serde_json::Value;
 use sha1::Sha1;
 use sha2::{Digest, Sha512};
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     io::Read,
     path::{Component, Path, PathBuf},
 };
@@ -151,6 +151,56 @@ pub(crate) async fn get_json(client: &reqwest::Client, url: &str) -> Result<Valu
         .with_context(|| url.to_string())?
         .json()
         .await?)
+}
+
+/// Hosts de onde vêm o Minecraft e o Fabric (os assets usam o `ASSET_BASE`, fixo).
+const GAME_HOSTS: &[&str] = &[
+    "libraries.minecraft.net",
+    "maven.fabricmc.net",
+    "piston-data.mojang.com",
+    "piston-meta.mojang.com",
+];
+
+fn is_sha1(h: &str) -> bool {
+    h.len() == 40 && h.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Download de um arquivo do jogo: a URL e o sha1 vêm de um JSON de fora, então os dois são conferidos.
+fn game_job(url: String, dest: PathBuf, sha1: Option<&str>) -> Result<Job> {
+    let ok = reqwest::Url::parse(&url)
+        .is_ok_and(|u| u.scheme() == "https" && u.host_str().is_some_and(|h| GAME_HOSTS.contains(&h)));
+    if !ok {
+        bail!("URL fora dos hosts permitidos: {url}");
+    }
+    let sha1 = sha1.filter(|h| is_sha1(h)).with_context(|| format!("{url}: sem sha1 válido"))?;
+    Ok(Job { urls: vec![url], dest, hash: Some((Algo::Sha1, sha1.into())) })
+}
+
+/// O sha1 que o Maven publica ao lado do jar (`<jar>.sha1`).
+async fn maven_sha1(client: &reqwest::Client, jar_url: &str) -> Result<String> {
+    let text = client.get(format!("{jar_url}.sha1")).send().await?.error_for_status()?.text().await?;
+    let h = text.split_whitespace().next().unwrap_or("");
+    if !is_sha1(h) {
+        bail!("{jar_url}.sha1 não contém um sha1");
+    }
+    Ok(h.to_ascii_lowercase())
+}
+
+/// (URL, caminho relativo) de uma biblioteca do perfil do Fabric.
+fn fabric_lib_url(lib: &Value) -> Result<(String, PathBuf)> {
+    let rel = maven_path(lib["name"].as_str().context("lib sem name")?)?;
+    let base = lib["url"].as_str().unwrap_or("https://maven.fabricmc.net/");
+    Ok((format!("{}/{rel}", base.trim_end_matches('/')), safe_rel(&rel)?))
+}
+
+fn fabric_job(lib: &Value, libs_dir: &Path) -> Result<Job> {
+    let (url, rel) = fabric_lib_url(lib)?;
+    let dest = libs_dir.join(rel);
+    // o sha1 ainda não pôde ser buscado (offline): usa o jar que já está instalado, mas nunca baixa sem hash
+    if lib["sha1"].is_null() && dest.is_file() {
+        return Ok(Job { urls: Vec::new(), dest, hash: None });
+    }
+    game_job(url, dest, lib["sha1"].as_str())
 }
 
 // ---------- utilidades ----------
@@ -301,6 +351,96 @@ async fn download_mrpack(client: &reqwest::Client, root: &Path, slug: &str, v: &
     Ok(dest)
 }
 
+/// Os arquivos de `mods/` que vieram do pack e os sha1 com que podem estar no disco. É o que deixa uma
+/// atualização tirar os mods da versão antiga sem tocar nos do jogador.
+type PackMods = BTreeMap<String, Vec<String>>;
+
+fn read_pack_mods(game_dir: &Path) -> PackMods {
+    std::fs::read(game_dir.join("pack-mods.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+fn write_pack_mods(game_dir: &Path, mods: &PackMods) -> Result<()> {
+    std::fs::create_dir_all(game_dir)?;
+    let tmp = game_dir.join("pack-mods.json.tmp");
+    std::fs::write(&tmp, serde_json::to_vec_pretty(mods)?)?;
+    std::fs::rename(&tmp, game_dir.join("pack-mods.json"))?;
+    Ok(())
+}
+
+fn add_index_mods(out: &mut PackMods, index: &Value) {
+    for f in crate::modrinth::index_files(index) {
+        if f.path.starts_with("mods/") && safe_rel(&f.path).is_ok() {
+            out.entry(f.path).or_default().push(f.sha1.to_ascii_lowercase());
+        }
+    }
+}
+
+/// Os mods de um .mrpack: os do índice e os que vêm dentro dos overrides.
+fn mods_in_pack(zip: &mut zip::ZipArchive<std::fs::File>, index: &Value) -> Result<PackMods> {
+    let mut out = PackMods::new();
+    add_index_mods(&mut out, index);
+    for i in 0..zip.len() {
+        let mut f = zip.by_index(i)?;
+        let Some(name) = f.enclosed_name() else { continue };
+        if f.is_dir() {
+            continue;
+        }
+        for prefix in ["overrides", "client-overrides"] {
+            let Ok(rel) = name.strip_prefix(prefix) else { continue };
+            let rel = rel.to_string_lossy().replace('\\', "/");
+            if rel.starts_with("mods/") {
+                let mut data = Vec::new();
+                f.read_to_end(&mut data)?;
+                out.entry(rel).or_default().push(hex_of(Algo::Sha1, &data));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Instalações feitas antes de existir o `pack-mods.json`: monta o registro a partir do .mrpack guardado
+/// cujo índice é o da instância. Tem que rodar antes de baixar o pack novo (o nome do arquivo pode repetir).
+fn seed_pack_mods(game_dir: &Path, cache_dir: &Path) -> Result<()> {
+    if game_dir.join("pack-mods.json").exists() {
+        return Ok(());
+    }
+    let Ok(installed) = std::fs::read_to_string(game_dir.join("pack-index.json")) else { return Ok(()) };
+    let index: Value = serde_json::from_str(&installed)?;
+    for e in std::fs::read_dir(cache_dir).into_iter().flatten().flatten() {
+        let Ok(mut zip) = std::fs::File::open(e.path()).map_err(anyhow::Error::from).and_then(|f| Ok(zip::ZipArchive::new(f)?)) else { continue };
+        let mut text = String::new();
+        let read = zip.by_name("modrinth.index.json").map(|mut f| f.read_to_string(&mut text));
+        if matches!(read, Ok(Ok(_))) && text == installed {
+            return write_pack_mods(game_dir, &mods_in_pack(&mut zip, &index)?);
+        }
+    }
+    // sem o .mrpack antigo, o índice ainda cobre os mods baixados do Modrinth
+    let mut mods = PackMods::new();
+    add_index_mods(&mut mods, &index);
+    write_pack_mods(game_dir, &mods)
+}
+
+/// Apaga os mods que eram do pack e não estão na versão nova, se o conteúdo ainda é o do pack.
+fn remove_stale_mods(game_dir: &Path, owned: &PackMods, new: &PackMods) -> Result<()> {
+    // no Windows e no macOS, `Foo.jar` e `foo.jar` são o mesmo arquivo
+    let same = |a: &str, b: &str| if cfg!(any(windows, target_os = "macos")) { a.eq_ignore_ascii_case(b) } else { a == b };
+    for (rel, hashes) in owned {
+        if new.keys().any(|k| same(k, rel)) {
+            continue;
+        }
+        let path = game_dir.join(safe_rel(rel)?);
+        if !std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
+            continue;
+        }
+        let data = std::fs::read(&path).with_context(|| format!("não consegui ler {}", path.display()))?;
+        if hashes.contains(&hex_of(Algo::Sha1, &data)) {
+            std::fs::remove_file(&path).with_context(|| format!("não consegui apagar {}", path.display()))?;
+            println!("  removido (saiu do pack): {rel}");
+        }
+    }
+    Ok(())
+}
+
 /// 2. Lê o index, baixa os mods e extrai overrides. Devolve (mc, fabric-loader).
 async fn install_pack(
     client: &reqwest::Client,
@@ -352,6 +492,13 @@ async fn install_pack(
         };
         jobs.push(Job { urls, dest: game_dir.join(rel), hash: Some(hash) });
     }
+    // registra os mods novos ANTES de gravar qualquer um: se a instalação parar no meio, a próxima os conhece
+    let new_mods = mods_in_pack(&mut zip, &index)?;
+    let mut owned = read_pack_mods(game_dir);
+    for (rel, hashes) in &new_mods {
+        owned.entry(rel.clone()).or_default().extend(hashes.iter().cloned());
+    }
+    write_pack_mods(game_dir, &owned)?;
     ensure_all(client, "mods/arquivos do pack", jobs).await?;
 
     // overrides primeiro, client-overrides por cima
@@ -375,10 +522,12 @@ async fn install_pack(
         }
     }
     println!("  overrides extraídos: {extracted}");
+    remove_stale_mods(game_dir, &owned, &new_mods)?;
     // cópia do índice na instância (depois dos overrides: um pack não pode sobrescrevê-la): a aba
     // Conteúdo lista os mods sem precisar do .mrpack nem da rede
     std::fs::create_dir_all(game_dir)?;
     std::fs::write(game_dir.join("pack-index.json"), &index_text)?;
+    write_pack_mods(game_dir, &new_mods)?;
     Ok((mc, loader))
 }
 
@@ -404,9 +553,24 @@ pub struct PrepareOpts<'a> {
     pub reinstall: bool,
 }
 
-/// Só instala (usa a rede) se a instância não existe, se pediram outro Minecraft ou se pediram reinstalar.
-fn needs_install(info: Option<&crate::instance::InstanceInfo>, mc_override: Option<&str>, reinstall: bool) -> bool {
-    info.is_none() || mc_override.is_some() || reinstall
+/// Só instala se a instância não existe, se saiu outra versão do pack, se pediram outro Minecraft ou se
+/// pediram reinstalar.
+fn needs_install(info: Option<&crate::instance::InstanceInfo>, mc_override: Option<&str>, reinstall: bool, newest: Option<&str>) -> bool {
+    info.is_none_or(|i| newest.is_some_and(|n| n != i.pack_version)) || mc_override.is_some() || reinstall
+}
+
+/// Versão do pack que o launcher deveria estar usando; `None` se o Modrinth não respondeu logo (joga a
+/// instalada). O pack do servidor segue a versão mais nova; os outros só atualizam dentro do mesmo Minecraft.
+async fn newest_version(slug: &str, mc: &str) -> Option<String> {
+    use std::time::Duration;
+    let client = http_client_with(Duration::from_secs(3), Duration::from_secs(5)).ok()?;
+    let versions = tokio::time::timeout(Duration::from_secs(6), crate::modrinth::fetch_versions(&client, slug)).await.ok()?.ok()?;
+    let v = if slug == crate::library::DEFAULT_SLUG {
+        crate::modrinth::pick_version(&versions)
+    } else {
+        crate::modrinth::pick_version_for(&versions, mc)
+    };
+    Some(v?["version_number"].as_str()?.to_string())
 }
 
 /// `<base>/cache/mrpack/<slug>/<arquivo>`; o nome do arquivo vem do pack, então só o último trecho vale.
@@ -432,32 +596,43 @@ async fn ensure_vanilla_json(client: &reqwest::Client, root: &Path, mc: &str) ->
         .and_then(|v| v.iter().find(|v| v["id"] == mc))
         .with_context(|| format!("Minecraft {mc} não existe no manifest"))?;
     let vurl = entry["url"].as_str().context("manifest sem url")?;
-    ensure_file(
-        client,
-        &Job {
-            urls: vec![vurl.into()],
-            dest: path.clone(),
-            hash: entry["sha1"].as_str().map(|h| (Algo::Sha1, h.into())),
-        },
-    )
-    .await?;
+    ensure_file(client, &game_job(vurl.into(), path.clone(), entry["sha1"].as_str())?).await?;
     Ok(serde_json::from_slice(&fs::read(&path).await?)?)
 }
 
-/// Perfil do Fabric: do disco se já existir; senão baixa e guarda.
+/// Perfil do Fabric: do disco se já existir; senão baixa. O Fabric não manda o sha1 de todas as bibliotecas
+/// (o loader vem sem): os que faltam são buscados no Maven e guardados no perfil, uma vez só.
 async fn ensure_fabric_profile(client: &reqwest::Client, root: &Path, mc: &str, loader: &str) -> Result<Value> {
     let path = fabric_profile_path(root, mc, loader);
-    if let Some(v) = fs::read(&path).await.ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) {
-        return Ok(v);
+    let cached = fs::read(&path).await.ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+    let mut changed = cached.is_none();
+    let mut v = match cached {
+        Some(v) => v,
+        None => get_json(client, &format!("https://meta.fabricmc.net/v2/versions/loader/{mc}/{loader}/profile/json")).await?,
+    };
+    for lib in v["libraries"].as_array_mut().into_iter().flatten() {
+        if !lib["sha1"].is_null() {
+            continue;
+        }
+        let (url, _) = fabric_lib_url(lib)?;
+        game_job(url.clone(), PathBuf::new(), Some(&"0".repeat(40)))?; // confere o host antes de pedir o .sha1
+        match maven_sha1(client, &url).await {
+            Ok(h) => {
+                lib["sha1"] = h.into();
+                changed = true;
+            }
+            Err(e) => println!("  sem o sha1 de {url} por enquanto: {e:#}"),
+        }
     }
-    let v = get_json(client, &format!("https://meta.fabricmc.net/v2/versions/loader/{mc}/{loader}/profile/json")).await?;
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).await?;
+    if changed {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).await?;
+        }
+        let mut tmp = path.clone().into_os_string();
+        tmp.push(".tmp");
+        fs::write(&tmp, serde_json::to_vec(&v)?).await?;
+        fs::rename(&tmp, &path).await?;
     }
-    let mut tmp = path.clone().into_os_string();
-    tmp.push(".tmp");
-    fs::write(&tmp, serde_json::to_vec(&v)?).await?;
-    fs::rename(&tmp, &path).await?;
     Ok(v)
 }
 
@@ -477,11 +652,13 @@ async fn install_instance(
         None => crate::modrinth::pick_version_pinned(&versions, pin_version)
             .context("este modpack não tem versão Fabric para Minecraft 1.19 ou mais novo")?,
     };
-    // a instalação passa a valer só no fim: se esta falhar no meio, a próxima tentativa instala do zero
-    let _ = std::fs::remove_file(crate::instance::instance_dir_in(root, slug).join("instance.json"));
+    let game_dir = crate::instance::instance_dir_in(root, slug);
+    seed_pack_mods(&game_dir, &root.join("cache").join("mrpack").join(slug))?;
     let pack_version = v["version_number"].as_str().unwrap_or("?").to_string();
     let mrpack = download_mrpack(client, root, slug, v).await?;
-    let (mc, loader) = install_pack(client, &mrpack, &crate::instance::instance_dir_in(root, slug)).await?;
+    // a partir daqui os arquivos mudam: a instalação só volta a valer no fim
+    let _ = std::fs::remove_file(game_dir.join("instance.json"));
+    let (mc, loader) = install_pack(client, &mrpack, &game_dir).await?;
     safe_rel(&mc)?; // mc e loader viram nomes de pasta/arquivo: têm que ser um trecho só
     safe_rel(&loader)?;
     match mc_override {
@@ -516,7 +693,8 @@ pub fn valid_nick(n: &str) -> bool {
 
 /// Prepara o jogo e devolve o comando do Java.
 /// - Pack ainda não instalado (ou `mc_override`/`reinstall`): baixa e instala (precisa de rede).
-/// - Pack já instalado: monta o comando sem consultar o Modrinth nem a Mojang (só usa a rede se faltar algo).
+/// - Pack já instalado: pergunta ao Modrinth se saiu outra versão e, se saiu, atualiza. Sem resposta (offline),
+///   monta o comando com o que está no disco.
 /// `java_override` (do config) vence; vazio = o launcher baixa o Java certo da Mojang.
 pub async fn prepare(o: &PrepareOpts<'_>) -> Result<Launch> {
     let (slug, nick) = (o.slug.to_string(), o.nick.to_string());
@@ -534,17 +712,25 @@ pub async fn prepare(o: &PrepareOpts<'_>) -> Result<Launch> {
 
     let existing = crate::instance::load_in(&root, &slug);
     let existing_version = existing.as_ref().map(|i| i.pack_version.clone());
-    let installed = if needs_install(existing.as_ref(), o.mc_override, o.reinstall) { None } else { existing };
+    let newest = match &existing {
+        Some(i) if o.mc_override.is_none() && !o.reinstall => {
+            set_stage(1, "Procurando atualização do modpack");
+            newest_version(&slug, &i.mc).await
+        }
+        _ => None,
+    };
+    let installed = if needs_install(existing.as_ref(), o.mc_override, o.reinstall, newest.as_deref()) { None } else { existing };
+    let pin = if o.reinstall { existing_version } else { newest };
     let info = match installed {
         Some(info) => {
-            println!("[1/5] Modpack '{slug}' já instalado (sem rede)");
+            println!("[1/5] Modpack '{slug}' já instalado");
             set_stage(1, "Modpack instalado");
             info
         }
         None => {
             println!("[1/5] Modpack '{slug}' no Modrinth");
             set_stage(1, "Verificando o modpack");
-            install_instance(&client, &root, &slug, o.mc_override, o.reinstall.then(|| existing_version.as_deref()).flatten())
+            install_instance(&client, &root, &slug, o.mc_override, pin.as_deref())
                 .await
                 .with_context(|| format!("não consegui instalar o modpack '{slug}' (sem internet?)"))?
         }
@@ -560,11 +746,7 @@ pub async fn prepare(o: &PrepareOpts<'_>) -> Result<Launch> {
 
     let client_jar = root.join("versions").join(&mc).join(format!("{mc}.jar"));
     let dl = &vanilla["downloads"]["client"];
-    let mut jobs = vec![Job {
-        urls: vec![dl["url"].as_str().context("sem client url")?.into()],
-        dest: client_jar.clone(),
-        hash: dl["sha1"].as_str().map(|h| (Algo::Sha1, h.into())),
-    }];
+    let mut jobs = vec![game_job(dl["url"].as_str().context("sem client url")?.into(), client_jar.clone(), dl["sha1"].as_str())?];
     let mut classpath: Vec<(String, PathBuf)> = Vec::new();
     for lib in vanilla["libraries"].as_array().context("sem libraries")? {
         if !rules_allow(lib.get("rules")) {
@@ -572,11 +754,7 @@ pub async fn prepare(o: &PrepareOpts<'_>) -> Result<Launch> {
         }
         let Some(art) = lib["downloads"].get("artifact") else { continue };
         let dest = libs_dir.join(safe_rel(art["path"].as_str().context("lib sem path")?)?);
-        jobs.push(Job {
-            urls: vec![art["url"].as_str().context("lib sem url")?.into()],
-            dest: dest.clone(),
-            hash: art["sha1"].as_str().map(|h| (Algo::Sha1, h.into())),
-        });
+        jobs.push(game_job(art["url"].as_str().context("lib sem url")?.into(), dest.clone(), art["sha1"].as_str())?);
         push_lib(&mut classpath, lib_key(lib["name"].as_str().unwrap_or("")), dest);
     }
     ensure_all(&client, "jar + bibliotecas", jobs).await?;
@@ -584,15 +762,7 @@ pub async fn prepare(o: &PrepareOpts<'_>) -> Result<Launch> {
     let ai = &vanilla["assetIndex"];
     let ai_id = ai["id"].as_str().context("sem assetIndex")?;
     let ai_path = assets_dir.join("indexes").join(format!("{ai_id}.json"));
-    ensure_file(
-        &client,
-        &Job {
-            urls: vec![ai["url"].as_str().context("assetIndex sem url")?.into()],
-            dest: ai_path.clone(),
-            hash: ai["sha1"].as_str().map(|h| (Algo::Sha1, h.into())),
-        },
-    )
-    .await?;
+    ensure_file(&client, &game_job(ai["url"].as_str().context("assetIndex sem url")?.into(), ai_path.clone(), ai["sha1"].as_str())?).await?;
     let ai_json: Value = serde_json::from_slice(&fs::read(&ai_path).await?)?;
     let mut seen = std::collections::HashSet::new();
     let mut jobs = Vec::new();
@@ -623,16 +793,9 @@ pub async fn prepare(o: &PrepareOpts<'_>) -> Result<Launch> {
     let fabric = ensure_fabric_profile(&client, &root, &mc, &loader).await?;
     let mut jobs = Vec::new();
     for lib in fabric["libraries"].as_array().context("fabric sem libraries")? {
-        let name = lib["name"].as_str().context("lib sem name")?;
-        let rel = maven_path(name)?;
-        let base = lib["url"].as_str().unwrap_or("https://maven.fabricmc.net/");
-        let dest = libs_dir.join(safe_rel(&rel)?);
-        jobs.push(Job {
-            urls: vec![format!("{}/{rel}", base.trim_end_matches('/'))],
-            dest: dest.clone(),
-            hash: lib["sha1"].as_str().map(|h| (Algo::Sha1, h.into())),
-        });
-        push_lib(&mut classpath, lib_key(name), dest);
+        let job = fabric_job(lib, &libs_dir)?;
+        push_lib(&mut classpath, lib_key(lib["name"].as_str().unwrap_or("")), job.dest.clone());
+        jobs.push(job);
     }
     ensure_all(&client, "bibliotecas do Fabric", jobs).await?;
 
@@ -772,10 +935,149 @@ mod tests {
     #[test]
     fn needs_install_table() {
         let i = info();
-        assert!(needs_install(None, None, false), "nunca instalado");
-        assert!(!needs_install(Some(&i), None, false), "instalado: sem rede");
-        assert!(needs_install(Some(&i), Some("1.20.1"), false), "--mc força a instalação");
-        assert!(needs_install(Some(&i), None, true), "Reinstalar");
+        assert!(needs_install(None, None, false, None), "nunca instalado");
+        assert!(!needs_install(Some(&i), None, false, None), "instalado e sem resposta do Modrinth: joga offline");
+        assert!(!needs_install(Some(&i), None, false, Some("1.0.0")), "já está na versão mais nova");
+        assert!(needs_install(Some(&i), None, false, Some("1.0.1")), "saiu versão nova do pack");
+        assert!(needs_install(Some(&i), Some("1.20.1"), false, None), "--mc força a instalação");
+        assert!(needs_install(Some(&i), None, true, None), "Reinstalar");
+    }
+
+    /// Um .mrpack de mentira: `files` vai no índice e `overrides` são (nome no zip, conteúdo).
+    fn fake_pack(path: &Path, files: &[(&str, &[u8])], overrides: &[(&str, &[u8])]) {
+        use std::io::Write;
+        let files: Vec<Value> = files
+            .iter()
+            .map(|(p, b)| serde_json::json!({"path": p, "downloads": ["https://cdn.modrinth.com/x"], "hashes": {"sha1": hex_of(Algo::Sha1, b)}}))
+            .collect();
+        let index = serde_json::json!({"dependencies": {"minecraft": "1.21.4", "fabric-loader": "0.19.3"}, "files": files});
+        let mut z = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+        let o = zip::write::SimpleFileOptions::default();
+        z.start_file("modrinth.index.json", o).unwrap();
+        z.write_all(index.to_string().as_bytes()).unwrap();
+        for (name, b) in overrides {
+            z.start_file(*name, o).unwrap();
+            z.write_all(b).unwrap();
+        }
+        z.finish().unwrap();
+    }
+
+    fn put(dir: &Path, rel: &str, b: &[u8]) {
+        std::fs::create_dir_all(dir.join(rel).parent().unwrap()).unwrap();
+        std::fs::write(dir.join(rel), b).unwrap();
+    }
+
+    #[tokio::test]
+    async fn update_removes_old_override_mods_and_nothing_else() {
+        let d = tempfile::tempdir().unwrap();
+        let (game, c) = (d.path().join("inst"), http_client().unwrap());
+        fake_pack(&d.path().join("1"), &[], &[
+            ("overrides/mods/sodium-1.jar", b"s1"),
+            ("overrides/mods/editado.jar", b"do pack"),
+            ("overrides/config/velho.toml", b"cfg"),
+        ]);
+        install_pack(&c, &d.path().join("1"), &game).await.unwrap();
+        put(&game, "mods/do-jogador.jar", b"meu");
+        put(&game, "mods/editado.jar", b"trocado pelo jogador");
+        fake_pack(&d.path().join("2"), &[], &[("overrides/mods/sodium-2.jar", b"s2")]);
+        install_pack(&c, &d.path().join("2"), &game).await.unwrap();
+        assert!(!game.join("mods/sodium-1.jar").exists(), "o mod da versão antiga tem que sair");
+        assert!(game.join("mods/sodium-2.jar").exists());
+        assert!(game.join("mods/do-jogador.jar").exists(), "mod posto pelo jogador fica");
+        assert!(game.join("mods/editado.jar").exists(), "arquivo com conteúdo diferente do pack não é nosso");
+        assert!(game.join("config/velho.toml").exists(), "a limpeza é só em mods/");
+    }
+
+    #[tokio::test]
+    async fn update_removes_a_mod_dropped_from_the_index() {
+        let d = tempfile::tempdir().unwrap();
+        let (game, c) = (d.path().join("inst"), http_client().unwrap());
+        // já no disco com o hash certo: o ensure_file não usa a rede
+        put(&game, "mods/fica.jar", b"fica");
+        put(&game, "mods/sai.jar", b"sai");
+        fake_pack(&d.path().join("1"), &[("mods/fica.jar", b"fica"), ("mods/sai.jar", b"sai")], &[]);
+        install_pack(&c, &d.path().join("1"), &game).await.unwrap();
+        fake_pack(&d.path().join("2"), &[("mods/fica.jar", b"fica")], &[]);
+        install_pack(&c, &d.path().join("2"), &game).await.unwrap();
+        assert!(game.join("mods/fica.jar").exists());
+        assert!(!game.join("mods/sai.jar").exists());
+    }
+
+    /// Quem instalou com um launcher antigo não tem o registro: ele sai do .mrpack guardado no cache.
+    #[tokio::test]
+    async fn update_from_an_old_launcher_install_uses_the_cached_mrpack() {
+        let d = tempfile::tempdir().unwrap();
+        let (game, cache, c) = (d.path().join("inst"), d.path().join("cache"), http_client().unwrap());
+        std::fs::create_dir_all(&cache).unwrap();
+        fake_pack(&cache.join("v1.mrpack"), &[], &[("overrides/mods/sodium-1.jar", b"s1")]);
+        install_pack(&c, &cache.join("v1.mrpack"), &game).await.unwrap();
+        let _ = std::fs::remove_file(game.join("pack-mods.json"));
+        seed_pack_mods(&game, &cache).unwrap();
+        fake_pack(&cache.join("v2.mrpack"), &[], &[("overrides/mods/sodium-2.jar", b"s2")]);
+        install_pack(&c, &cache.join("v2.mrpack"), &game).await.unwrap();
+        assert!(!game.join("mods/sodium-1.jar").exists());
+        assert!(game.join("mods/sodium-2.jar").exists());
+    }
+
+    #[test]
+    fn game_job_requires_https_an_allowed_host_and_a_sha1() {
+        let h = "354dfaa02d0552e11867f85dff7cdbfaf813ba3e";
+        let ok = |url: &str, sha1: Option<&str>| game_job(url.into(), "x".into(), sha1).is_ok();
+        for url in [
+            "https://libraries.minecraft.net/a.jar",
+            "https://maven.fabricmc.net/a.jar",
+            "https://piston-data.mojang.com/a.jar",
+            "https://piston-meta.mojang.com/a.json",
+        ] {
+            assert!(ok(url, Some(h)), "{url}");
+        }
+        for url in [
+            "http://maven.fabricmc.net/a.jar",
+            "https://evil.com/a.jar",
+            "https://maven.fabricmc.net.evil.com/a.jar",
+            "https://maven.fabricmc.net@evil.com/a.jar",
+        ] {
+            assert!(!ok(url, Some(h)), "{url}");
+        }
+        assert!(!ok("https://maven.fabricmc.net/a.jar", None), "sem sha1");
+        assert!(!ok("https://maven.fabricmc.net/a.jar", Some("")), "sha1 vazio");
+        assert!(!ok("https://maven.fabricmc.net/a.jar", Some("<html>")), "sha1 que não é sha1");
+    }
+
+    #[tokio::test]
+    async fn maven_sha1_comes_from_the_file_next_to_the_jar() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut s, _)) = listener.accept().await else { break };
+                let mut buf = [0u8; 1024];
+                let n = s.read(&mut buf).await.unwrap_or(0);
+                let body = if buf[..n].starts_with(b"GET /bom.jar.sha1 ") {
+                    "354DFAA02D0552E11867F85DFF7CDBFAF813BA3E  bom.jar\n"
+                } else {
+                    "<html>ops</html>"
+                };
+                let r = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                let _ = s.write_all(r.as_bytes()).await;
+            }
+        });
+        let c = http_client().unwrap();
+        assert_eq!(maven_sha1(&c, &format!("{base}/bom.jar")).await.unwrap(), "354dfaa02d0552e11867f85dff7cdbfaf813ba3e");
+        assert!(maven_sha1(&c, &format!("{base}/ruim.jar")).await.is_err());
+    }
+
+    #[test]
+    fn fabric_library_without_sha1_is_only_accepted_if_already_on_disk() {
+        let d = tempfile::tempdir().unwrap();
+        let lib = serde_json::json!({"name": "net.fabricmc:fabric-loader:0.19.3", "url": "https://maven.fabricmc.net/"});
+        assert!(fabric_job(&lib, d.path()).is_err(), "não baixa jar sem hash");
+        put(d.path(), "net/fabricmc/fabric-loader/0.19.3/fabric-loader-0.19.3.jar", b"jar");
+        assert!(fabric_job(&lib, d.path()).unwrap().hash.is_none(), "offline, com o jar já instalado, o jogo abre");
+        let mut with = lib.clone();
+        with["sha1"] = "354dfaa02d0552e11867f85dff7cdbfaf813ba3e".into();
+        assert!(fabric_job(&with, d.path()).unwrap().hash.is_some());
     }
 
     #[test]
