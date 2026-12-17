@@ -12,7 +12,6 @@
 //! e uma cópia desfocada, que o vidro mostra.
 use eframe::egui::{
     self, Color32, CornerRadius, Pos2, Rect, Shape, Stroke, TextureId, Vec2,
-    ecolor::Hsva,
     epaint::{Mesh, PathShape, PathStroke, Shadow, Vertex, WHITE_UV},
     pos2, vec2,
 };
@@ -44,8 +43,8 @@ pub struct Backdrop {
 }
 
 impl Backdrop {
-    pub fn new(ctx: &egui::Context, accent: [u8; 3]) -> Self {
-        let (s, b, px) = make_images(accent);
+    pub fn new(ctx: &egui::Context) -> Self {
+        let (s, b, px) = make_images();
         Self {
             sharp: ctx.load_texture("bd-sharp", s, egui::TextureOptions::LINEAR),
             blur: ctx.load_texture("bd-blur", b, egui::TextureOptions::LINEAR),
@@ -59,14 +58,6 @@ impl Backdrop {
         }
     }
 
-    /// Recria o fundo quando a cor de destaque muda.
-    pub fn set_accent(&mut self, accent: [u8; 3]) {
-        let (s, b, px) = make_images(accent);
-        self.sharp.set(s, egui::TextureOptions::LINEAR);
-        self.blur.set(b, egui::TextureOptions::LINEAR);
-        self.blur_px = Arc::new(px);
-    }
-
     pub fn paint_background(&self, painter: &egui::Painter) {
         painter.image(
             self.sharp.id(),
@@ -74,6 +65,59 @@ impl Backdrop {
             Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
             Color32::WHITE,
         );
+    }
+
+    /// Planeta com anel no canto superior direito, por cima do céu estrelado.
+    pub fn paint_planet(&self, painter: &egui::Painter, center: Pos2, ring: bool) {
+        let (hy, opacity, glow) = if ring { (0.30, 0.90, 97) } else { (0.60, 0.75, 77) };
+        let r = 310.0;
+        let body = Rect::from_center_size(center, vec2(2.0 * r, 2.0 * r));
+        painter.add(
+            Shadow { offset: [0, 0], blur: 160, spread: 14, color: Color32::from_rgba_unmultiplied(91, 77, 180, glow) }
+                .as_shape(body, CornerRadius::same(255)),
+        );
+        const RINGS: usize = 24;
+        const SEG: usize = 72;
+        let light = center + vec2(-0.36, 2.0 * hy - 1.0) * r;
+        let far = 2.0 * r * (0.68f32).hypot(hy.max(1.0 - hy));
+        let stops = [(0.0, [63.0, 95.0, 159.0]), (0.38, [28.0, 41.0, 80.0]), (0.72, [11.0, 13.0, 26.0]), (9.0, [11.0, 13.0, 26.0])];
+        let color = |p: Pos2| {
+            let t = (p - light).length() / far;
+            let i = stops.iter().position(|s| s.0 > t).unwrap_or(3).max(1);
+            let ((t0, a), (t1, b)) = (stops[i - 1], stops[i]);
+            let k = ((t - t0) / (t1 - t0)).clamp(0.0, 1.0);
+            let c = |j: usize| (a[j] + (b[j] - a[j]) * k) as u8;
+            Color32::from_rgb(c(0), c(1), c(2)).gamma_multiply(opacity)
+        };
+        let mut m = Mesh::default();
+        for ring_i in 0..=RINGS {
+            for s in 0..SEG {
+                let a = s as f32 / SEG as f32 * 2.0 * PI;
+                let p = center + vec2(a.cos(), a.sin()) * (r * ring_i as f32 / RINGS as f32);
+                m.vertices.push(Vertex { pos: p, uv: WHITE_UV, color: color(p) });
+            }
+        }
+        for ring_i in 0..RINGS {
+            for s in 0..SEG {
+                let t = (s + 1) % SEG;
+                let (a0, a1) = ((ring_i * SEG + s) as u32, (ring_i * SEG + t) as u32);
+                let (b0, b1) = (a0 + SEG as u32, a1 + SEG as u32);
+                m.indices.extend([a0, a1, b0, a1, b1, b0]);
+            }
+        }
+        painter.add(Shape::mesh(m));
+        if ring {
+            let c = center + vec2(-10.0, 25.0);
+            let (sin, cos) = (-16f32).to_radians().sin_cos();
+            let pts = (0..128)
+                .map(|i| {
+                    let a = i as f32 / 128.0 * 2.0 * PI;
+                    let (x, y) = (440.0 * a.cos(), 95.0 * a.sin());
+                    c + vec2(x * cos - y * sin, x * sin + y * cos)
+                })
+                .collect();
+            painter.add(Shape::closed_line(pts, Stroke::new(2.0, Color32::from_white_alpha(33))));
+        }
     }
 
     /// Duração de uma animação, respeitando "reduzir movimento".
@@ -99,39 +143,8 @@ impl Backdrop {
 
 // ---------- fundo gerado ----------
 
-fn make_images(accent: [u8; 3]) -> (egui::ColorImage, egui::ColorImage, Vec<[f32; 3]>) {
-    let a = [accent[0] as f32 / 255.0, accent[1] as f32 / 255.0, accent[2] as f32 / 255.0];
-    let shift = |deg: f32| {
-        let mut h = Hsva::from_rgb(a);
-        h.h = (h.h + deg / 360.0).rem_euclid(1.0);
-        h.s = h.s.max(0.55);
-        h.v = h.v.max(0.85);
-        h.to_rgb()
-    };
-    // fundo escuro e suave: quase preto, com brilhos discretos em tons vizinhos da cor de destaque
-    // (x, y, raio, cor, força)
-    let blobs: [(f32, f32, f32, [f32; 3], f32); 3] = [
-        (0.12, 0.10, 0.55, shift(0.0), 0.34),
-        (0.92, 0.95, 0.60, shift(35.0), 0.22),
-        (0.60, 0.40, 0.45, shift(-30.0), 0.07),
-    ];
-    let aspect = W as f32 / H as f32;
-    let mut px = vec![[0f32; 3]; W * H];
-    for y in 0..H {
-        for x in 0..W {
-            let (u, v) = ((x as f32 + 0.5) / W as f32, (y as f32 + 0.5) / H as f32);
-            let base = 0.030 + 0.020 * (1.0 - v);
-            let mut c = [base, base * 1.05, base * 1.5];
-            for &(cx, cy, r, col, s) in &blobs {
-                let d = (((u - cx) * aspect).powi(2) + (v - cy).powi(2)).sqrt() / r;
-                let k = s * (-2.0 * d * d).exp();
-                for i in 0..3 {
-                    c[i] += col[i] * k;
-                }
-            }
-            px[y * W + x] = c;
-        }
-    }
+fn make_images() -> (egui::ColorImage, egui::ColorImage, Vec<[f32; 3]>) {
+    let mut px = vec![[16.0 / 255.0, 17.0 / 255.0, 20.0 / 255.0]; W * H];
     // Poeira de estrelas: pontos discretos que dão ao vidro algo para dobrar (a refração só
     // aparece se houver detalhe atrás). Gerador determinístico: o fundo é sempre o mesmo.
     let mut seed: u32 = 0x9E37_79B9;
@@ -139,10 +152,10 @@ fn make_images(accent: [u8; 3]) -> (egui::ColorImage, egui::ColorImage, Vec<[f32
         seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
         (seed >> 8) as f32 / 16_777_216.0
     };
-    let stars: Vec<(usize, usize, f32)> = (0..1100)
+    let stars: Vec<(usize, usize, f32)> = (0..260)
         .map(|_| {
             let (x, y) = ((rnd() * W as f32) as usize, (rnd() * H as f32) as usize);
-            (x.min(W - 1), y.min(H - 1), 0.06 + 0.38 * rnd().powi(3))
+            (x.min(W - 1), y.min(H - 1), 0.18 + 0.38 * rnd())
         })
         .collect();
     for &(x, y, b) in &stars {
@@ -496,17 +509,18 @@ pub fn button(
 
 /// Barra de progresso: trilho escuro e preenchimento na cor de destaque.
 pub fn progress(ui: &mut egui::Ui, bd: &Backdrop, frac: f32, text: &str, accent: Color32) {
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), egui::Sense::hover());
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), egui::Sense::hover());
     let f = ui.ctx().animate_value_with_time(resp.id, frac.clamp(0.0, 1.0), bd.t(0.25));
     let radius = rect.height() / 2.0;
     let p = ui.painter();
-    p.add(Shape::Vec(pill(rect, radius, Color32::from_black_alpha(130), 0.0)));
+    let pts = rr_points(rect, radius, 10);
+    p.add(flat(&pts, rect.center(), |_| Color32::from_black_alpha(140)));
     if f > 0.001 {
-        let w = (rect.width() * f).max(rect.height());
-        let fill = Rect::from_min_size(rect.min, vec2(w, rect.height())).shrink(2.0);
-        p.add(Shape::Vec(pill(fill, fill.height() / 2.0, accent, 0.0)));
+        let fill = rect.with_max_x(rect.left() + (rect.width() * f).max(rect.height()));
+        p.add(flat(&rr_points(fill, radius, 10), fill.center(), |_| accent.gamma_multiply(0.75)));
     }
-    p.text(rect.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(13.0), Color32::WHITE);
+    p.add(outline(rect, radius, 36));
+    p.text(rect.center(), egui::Align2::CENTER_CENTER, text, font("medium", 13.0), Color32::WHITE);
 }
 
 /// Desenho da engrenagem: aro com 8 dentes e um furo no meio.
@@ -520,15 +534,141 @@ pub fn gear(p: &egui::Painter, c: Pos2, col: Color32) {
     }
 }
 
-/// Botão redondo de vidro com a engrenagem (Ajustes).
-pub fn gear_button(ui: &mut egui::Ui, bd: &Backdrop, label: &str) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(40.0, 40.0), egui::Sense::click());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+// ---------- componentes do design (Início e Ajustes) ----------
+
+/// Fonte da interface num dos pesos registrados em `setup_fonts`: "medium", "semibold" ou "extrabold".
+pub fn font(weight: &str, size: f32) -> egui::FontId {
+    egui::FontId::new(size, egui::FontFamily::Name(weight.into()))
+}
+
+/// Superfície escura translúcida. Com `lens`, o fundo borrado (e a refração) aparece por baixo; sem,
+/// o que já está pintado atrás (o planeta) atravessa.
+pub fn panel(bd: &Backdrop, rect: Rect, radius: f32, border: u8, lens: bool) -> Vec<Shape> {
+    let mut out = vec![
+        Shadow { offset: [0, 12], blur: 32, spread: 0, color: Color32::from_black_alpha(if border > 35 { 102 } else { 89 }) }
+            .as_shape(rect, CornerRadius::same(radius as u8))
+            .into(),
+    ];
+    let pts = rr_points(rect, radius, 10);
+    let c = rect.center();
+    if bd.reduce_transparency {
+        out.push(flat(&pts, c, |_| Color32::from_rgb(29, 32, 41)));
+    } else {
+        if lens {
+            out.push(lens_mesh(bd, rect, radius));
+        }
+        out.push(flat(&pts, c, |_| Color32::from_rgba_unmultiplied(32, 35, 46, 199)));
+        // "Brilho do vidro": em 40% (o padrão) não acrescenta nada
+        let lift = ((1.1 - bd.opacity).max(0.0) * 40.0) as u8;
+        out.push(flat(&pts, c, |_| Color32::from_white_alpha(lift)));
+    }
+    out.push(outline(rect, radius, border));
+    out
+}
+
+/// Brilho em volta dos botões na cor de destaque.
+fn glow(rect: Rect, radius: f32, color: Color32) -> Shape {
+    Shadow { offset: [0, 0], blur: 22, spread: 1, color: color.gamma_multiply(0.6) }
+        .as_shape(rect, CornerRadius::same(radius.min(255.0) as u8))
+        .into()
+}
+
+fn outline(rect: Rect, radius: f32, border: u8) -> Shape {
+    Shape::Rect(egui::epaint::RectShape::stroke(
+        rect,
+        CornerRadius::same(radius.min(255.0) as u8),
+        Stroke::new(1.0, Color32::from_white_alpha(border)),
+        egui::StrokeKind::Inside,
+    ))
+}
+
+/// Cápsula com preenchimento e borda de 1 px, como os botões do design.
+pub fn btn(ui: &mut egui::Ui, bd: &Backdrop, text: &str, size: Vec2, font: egui::FontId, fill: Color32, border: u8) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, text));
     let hov = ui.ctx().animate_bool_with_time(resp.id.with("hov"), resp.hovered(), bd.t(0.15));
-    let glow = resp.hover_pos().map(|p| (p, hov));
-    ui.painter().add(Shape::Vec(glass_shapes(bd, rect, 20.0, Glass { shadow: true, glow, ..Default::default() })));
-    gear(ui.painter(), rect.center(), Color32::WHITE);
-    resp.on_hover_text(label).on_hover_cursor(egui::CursorIcon::PointingHand)
+    let r = rect.height() / 2.0;
+    let pts = rr_points(rect, r, 10);
+    let p = ui.painter();
+    // só o preenchimento opaco é o de destaque; os outros botões são translúcidos
+    if fill.a() == 255 {
+        p.add(glow(rect, r, fill));
+    }
+    p.add(flat(&pts, rect.center(), |_| fill));
+    p.add(flat(&pts, rect.center(), |_| Color32::from_white_alpha((20.0 * hov) as u8)));
+    p.add(outline(rect, r, border));
+    p.text(rect.center(), egui::Align2::CENTER_CENTER, text, font, Color32::WHITE);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+pub const CHROME: Color32 = Color32::from_rgba_unmultiplied_const(24, 26, 34, 166);
+
+/// Botão redondo com a engrenagem de traço fino (Ajustes).
+pub fn gear_button(ui: &mut egui::Ui, bd: &Backdrop, label: &str) -> egui::Response {
+    let resp = btn(ui, bd, "", vec2(44.0, 44.0), font("medium", 14.0), CHROME, 41);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    let (c, k) = (resp.rect.center(), 20.0 / 24.0);
+    let (p, s) = (ui.painter(), Stroke::new(1.5, Color32::WHITE));
+    p.circle_stroke(c, 3.2 * k, s);
+    p.circle_stroke(c, 6.8 * k, s);
+    for i in 0..8 {
+        let a = i as f32 * PI / 4.0;
+        let dir = vec2(a.cos(), a.sin());
+        p.line_segment([c + dir * 6.8 * k, c + dir * 9.2 * k], s);
+    }
+    resp.on_hover_text(label)
+}
+
+/// O JOGAR: cápsula com luz em cima, sombra interna embaixo e letras espaçadas.
+pub fn play_button(ui: &mut egui::Ui, bd: &Backdrop, text: &str, size: Vec2, font_size: f32, color: Color32, shine: bool, enabled: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(size, if enabled { egui::Sense::click() } else { egui::Sense::hover() });
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, text));
+    let ctx = ui.ctx().clone();
+    let hov = ctx.animate_bool_with_time(resp.id.with("hov"), enabled && resp.hovered(), bd.t(0.15));
+    let prs = ctx.animate_bool_with_time(resp.id.with("prs"), enabled && resp.is_pointer_button_down_on(), bd.t(0.08));
+    let rect = rect.shrink2(vec2(2.5 * prs, 1.5 * prs));
+    let mut p = ui.painter().clone();
+    if !enabled {
+        p.multiply_opacity(0.45);
+    }
+    let r = rect.height() / 2.0;
+    let color = color.lerp_to_gamma(Color32::WHITE, 0.10 * hov);
+    let layer = |shape: Rect, fill: Color32| flat(&rr_points(shape, r, 16), shape.center(), move |_| fill);
+    p.add(Shadow { offset: [0, 8], blur: 26, spread: 0, color: Color32::from_black_alpha(102) }.as_shape(rect, CornerRadius::same(r as u8)));
+    if shine && enabled {
+        p.add(glow(rect, r, color));
+    }
+    p.add(layer(rect, color.lerp_to_gamma(Color32::BLACK, 0.25)));
+    let inner = p.with_clip_rect(rect.with_max_y(rect.bottom() - 4.0));
+    inner.add(layer(rect.translate(vec2(0.0, -4.0)), color.lerp_to_gamma(Color32::WHITE, 0.22)));
+    inner.add(layer(rect.translate(vec2(0.0, -4.0)).with_min_y(rect.top() + 2.0), color));
+    p.add(outline(rect, r, 77));
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), font("extrabold", font_size), Color32::WHITE);
+    job.sections[0].format.extra_letter_spacing = 1.5;
+    let galley = p.layout_job(job);
+    p.galley(rect.center() - galley.size() / 2.0, galley, Color32::WHITE);
+    if enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp }
+}
+
+/// Linha com o texto à esquerda e a caixa de marcar à direita; a linha toda é clicável.
+pub fn check_row(ui: &mut egui::Ui, accent: Color32, value: &mut bool, text: &str) -> egui::Response {
+    let (rect, mut resp) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), egui::Sense::click());
+    if resp.clicked() {
+        *value = !*value;
+        resp.mark_changed();
+    }
+    let on = *value;
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, text));
+    let b = Rect::from_center_size(pos2(rect.right() - 12.0, rect.center().y), vec2(24.0, 24.0));
+    let p = ui.painter();
+    let fill = if on { accent } else if resp.hovered() { Color32::from_gray(72) } else { Color32::from_gray(59) };
+    p.rect(b, 4, fill, Stroke::new(1.0, if on { accent } else { Color32::from_gray(133) }), egui::StrokeKind::Inside);
+    if on {
+        let c = b.center();
+        p.add(Shape::line(vec![c + vec2(-6.0, 0.0), c + vec2(-2.0, 4.5), c + vec2(6.5, -4.5)], Stroke::new(2.2, Color32::WHITE)));
+    }
+    p.text(rect.left_center(), egui::Align2::LEFT_CENTER, text, egui::FontId::proportional(14.0), Color32::WHITE);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// Cápsula plana (sem desfoque) com borda iluminada: a seleção da barra lateral e o
@@ -572,27 +712,11 @@ fn slider_value(x: f32, left: f32, right: f32, lo: f32, hi: f32, step: Option<f3
     v.clamp(lo, hi)
 }
 
-/// Slider no estilo Liquid Glass. Segue a exceção da HIG: em repouso é um botão branco em
-/// cápsula sobre um trilho; ao tocar ou arrastar, o botão cresce e vira uma lente de vidro
-/// translúcida (variante clear) com brilho que segue o ponteiro.
-/// `label` formata o valor mostrado à direita e é chamado com o valor já atualizado.
-pub fn slider(
-    ui: &mut egui::Ui,
-    bd: &Backdrop,
-    accent: Color32,
-    value: &mut f32,
-    lo: f32,
-    hi: f32,
-    step: Option<f32>,
-    label: impl Fn(f32) -> String,
-) -> egui::Response {
-    let (rect, mut resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), egui::Sense::click_and_drag());
-    let track = Rect::from_min_max(rect.min, pos2(rect.max.x - 72.0, rect.max.y));
-    let (kw0, kh0) = (32.0, 20.0);
-    let (left, right) = (track.left() + kw0 / 2.0 + 2.0, track.right() - kw0 / 2.0 - 2.0);
-
-    let down = resp.dragged() || resp.is_pointer_button_down_on();
-    if down {
+/// Slider do design: trilho fino, parte percorrida e botão redondo na cor de destaque.
+pub fn slider(ui: &mut egui::Ui, accent: Color32, value: &mut f32, lo: f32, hi: f32, step: Option<f32>) -> egui::Response {
+    let (rect, mut resp) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), egui::Sense::click_and_drag());
+    let (left, right) = (rect.left() + 8.0, rect.right() - 8.0);
+    if resp.dragged() || resp.is_pointer_button_down_on() {
         if let Some(pos) = resp.interact_pointer_pos() {
             let nv = slider_value(pos.x, left, right, lo, hi, step);
             if (nv - *value).abs() > f32::EPSILON {
@@ -601,34 +725,13 @@ pub fn slider(
             }
         }
     }
-    let ctx = ui.ctx().clone();
-    let hov = ctx.animate_bool_with_time(resp.id.with("hov"), resp.hovered() || down, bd.t(0.15));
-    let act = ctx.animate_bool_with_time(resp.id.with("act"), down, bd.t(0.14));
-
     let t = if hi > lo { ((*value - lo) / (hi - lo)).clamp(0.0, 1.0) } else { 0.0 };
-    let (cx, cy) = (left + (right - left) * t, rect.center().y);
+    let c = pos2(left + (right - left) * t, rect.center().y);
     let p = ui.painter();
-
-    // trilho escuro com a parte já percorrida na cor de destaque
-    let rail = Rect::from_center_size(pos2(track.center().x, cy), vec2(track.width(), 8.0));
-    p.add(Shape::Vec(pill(rail, 4.0, Color32::from_black_alpha(120), 0.35)));
-    if cx - rail.left() > 4.0 {
-        let fill = Rect::from_min_max(rail.min, pos2(cx, rail.max.y));
-        p.add(Shape::Vec(pill(fill, 4.0, accent, 0.5)));
-    }
-
-    // botão: cresce ao tocar; vira lente de vidro enquanto está ativo
-    let glow = resp.hover_pos().or(resp.interact_pointer_pos());
-    knob(p, bd, pos2(cx, cy), vec2(kw0, kh0), act, hov, glow);
-
-    // valor à direita
-    p.text(
-        pos2(rect.max.x, cy),
-        egui::Align2::RIGHT_CENTER,
-        label(*value),
-        egui::FontId::proportional(14.0),
-        Color32::WHITE,
-    );
+    let rail = Rect::from_center_size(rect.center(), vec2(rect.width(), 6.0));
+    p.rect_filled(rail, 3, Color32::from_gray(59));
+    p.rect_filled(rail.with_max_x(c.x), 3, accent);
+    p.circle_filled(c, if resp.hovered() || resp.dragged() { 9.0 } else { 8.0 }, accent);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -732,6 +835,38 @@ pub fn tabs(ui: &mut egui::Ui, bd: &Backdrop, accent: Color32, labels: &[&str], 
         ui.painter().text(item(i).center(), egui::Align2::CENTER_CENTER, labels[i], font.clone(), col);
     }
     resp
+}
+
+/// Abas em coluna: uma folha de vidro com a seleção numa cápsula que desliza de um item para o outro.
+pub fn side_tabs(ui: &mut egui::Ui, bd: &Backdrop, accent: Color32, width: f32, labels: &[&str], selected: &mut usize) {
+    let (inset, h, gap) = (8.0, 46.0, 4.0);
+    let n = labels.len() as f32;
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, 2.0 * inset + n * h + (n - 1.0) * gap), egui::Sense::hover());
+    ui.painter().add(Shape::Vec(panel(bd, rect, 28.0, 41, true)));
+    let item = |i: usize| Rect::from_min_size(rect.min + vec2(inset, inset + i as f32 * (h + gap)), vec2(width - 2.0 * inset, h));
+    let ctx = ui.ctx().clone();
+    let mut hovs = Vec::new();
+    for (i, label) in labels.iter().enumerate() {
+        let r = ui.interact(item(i), resp.id.with(("tab", i)), egui::Sense::click());
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, *label));
+        hovs.push(ctx.animate_bool_with_time(resp.id.with(("hov", i)), r.hovered(), bd.t(0.15)));
+        if r.clicked() {
+            *selected = i;
+        }
+        r.on_hover_cursor(egui::CursorIcon::PointingHand);
+    }
+    let sel = (*selected).min(labels.len() - 1);
+    // anima o deslocamento dentro da folha, para não "voar" quando a página entra subindo
+    let dy = ctx.animate_value_with_time(resp.id.with("sel"), sel as f32 * (h + gap), bd.t(0.28));
+    let cap = item(0).translate(vec2(0.0, dy));
+    ui.painter().add(glow(cap, 20.0, accent));
+    ui.painter().add(Shape::Vec(pill(cap, 20.0, accent, 0.0)));
+    for (i, label) in labels.iter().enumerate() {
+        if i != sel && hovs[i] > 0.0 {
+            ui.painter().add(Shape::Vec(pill(item(i), 20.0, Color32::from_white_alpha((24.0 * hovs[i]) as u8), 0.5 * hovs[i])));
+        }
+        ui.painter().text(item(i).left_center() + vec2(16.0, 0.0), egui::Align2::LEFT_CENTER, *label, font("medium", 14.0), Color32::WHITE);
+    }
 }
 
 #[cfg(test)]

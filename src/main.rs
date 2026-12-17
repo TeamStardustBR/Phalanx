@@ -68,7 +68,7 @@ impl Default for Config {
             renderer: "auto".into(),
             transparency: 0.4,
             blur: true,
-            accent: [59, 130, 246],
+            accent: [37, 99, 235],
             reduce_transparency: false,
             reduce_motion: false,
             distortion: 0.7,
@@ -87,10 +87,15 @@ fn config_path() -> std::path::PathBuf {
 }
 
 fn load_config() -> Config {
-    std::fs::read(config_path())
+    let mut c: Config = std::fs::read(config_path())
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    // quem ainda está com o azul padrão antigo passa para o azul do design
+    if c.accent == [59, 130, 246] {
+        c.accent = Config::default().accent;
+    }
+    c
 }
 
 pub(crate) fn save_config(c: &Config) {
@@ -126,6 +131,15 @@ fn setup_fonts(ctx: &egui::Context) {
     // vai na frente; as fontes padrão do egui ficam como reserva para símbolos
     if let Some(list) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
         list.insert(0, "adwaita-sans".into());
+    }
+    // a Adwaita Sans é variável: os pesos do design saem do mesmo arquivo
+    for (name, weight) in [("medium", 500.0), ("semibold", 600.0), ("extrabold", 800.0)] {
+        let mut data = egui::FontData::from_static(include_bytes!("../assets/AdwaitaSans-Regular.ttf"));
+        data.tweak.coords = egui::epaint::text::VariationCoords::new([(b"wght", weight)]);
+        fonts.font_data.insert(name.into(), Arc::new(data));
+        let mut list = fonts.families[&egui::FontFamily::Proportional].clone();
+        list.insert(0, name.into());
+        fonts.families.insert(egui::FontFamily::Name(name.into()), list);
     }
     ctx.set_fonts(fonts);
     ctx.global_style_mut(|st| {
@@ -260,6 +274,8 @@ struct App {
     incoming_rows: Arc<Mutex<Vec<(String, Result<Vec<modrinth::ModRow>, String>)>>>,
     bd: glass::Backdrop,
     bd_accent: [u8; 3],
+    /// o ícone do launcher, para o topo da tela inicial
+    logo: egui::TextureHandle,
     /// ícones em segundo plano, com cache em disco
     icons: icons::IconCache,
     /// gancho de teste: PHALANX_SCREENSHOT=arquivo.png salva só a janela do launcher e fecha
@@ -384,8 +400,14 @@ impl App {
             mod_rows_loading: std::collections::HashSet::new(),
             incoming_rows: Arc::new(Mutex::new(Vec::new())),
             icons: icons::IconCache::new(&cc.egui_ctx),
-            bd: glass::Backdrop::new(&cc.egui_ctx, cfg_accent),
+            bd: glass::Backdrop::new(&cc.egui_ctx),
             bd_accent: cfg_accent,
+            logo: {
+                let i = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).expect("assets/icon.png é um PNG válido");
+                let img = egui::ColorImage::from_rgba_unmultiplied([i.width as usize, i.height as usize], &i.rgba);
+                let opts = egui::TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..egui::TextureOptions::LINEAR };
+                cc.egui_ctx.load_texture("logo", img, opts)
+            },
             shot_requested: false,
             press_sent: false,
             flipped: false,
@@ -557,7 +579,8 @@ impl App {
             self.home_page(ui);
             return;
         }
-        if !MULTIMODPACK {
+        // os Ajustes desenham o próprio Voltar, na linha do título
+        if !MULTIMODPACK && self.page != Page::Settings {
             if glass::button(ui, &bd, "‹ Voltar", egui::vec2(110.0, 34.0), 14.0, None, true).clicked() {
                 self.go(Page::Library);
                 return; // o resto deste quadro ainda desenharia a Biblioteca do multimodpack
@@ -575,34 +598,60 @@ impl App {
     }
 
     fn settings_page(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(8.0);
-        ui.label(RichText::new("Configurações").size(24.0));
-        ui.add_space(12.0);
         let bd = self.bd.clone();
         let accent = accent_of(&self.cfg);
+        let mut back = false;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 14.0;
+            if !MULTIMODPACK {
+                back = glass::btn(ui, &bd, "‹ Voltar", egui::vec2(98.0, 44.0), egui::FontId::proportional(14.0), glass::CHROME, 41).clicked();
+            }
+            ui.label(RichText::new("Configurações").font(glass::font("semibold", 26.0)).color(Color32::WHITE));
+        });
+        if back {
+            self.go(Page::Library);
+            return;
+        }
+        ui.add_space(20.0 - ui.spacing().item_spacing.y);
 
-        // abas: barra de vidro (navegação) + conteúdo em material padrão
-        glass::tabs(ui, &bd, accent, &["Jogo", "Aparência", "Sistema"], &mut self.settings_tab);
-        ui.add_space(14.0);
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 16.0;
+            glass::side_tabs(ui, &bd, accent, 184.0, &["Jogo", "Aparência", "Sistema"], &mut self.settings_tab);
+            ui.vertical(|ui| self.settings_content(ui, &bd, accent));
+        });
+    }
 
-        glass::material_card(ui, &bd, 28.0, 20, |ui| {
+    fn settings_content(&mut self, ui: &mut egui::Ui, bd: &glass::Backdrop, accent: Color32) {
+        let medium = |t: &str| RichText::new(t).font(glass::font("medium", 14.0)).color(Color32::WHITE);
+        let note = |t: String| RichText::new(t).size(13.0).color(Color32::from_white_alpha(178));
+        let field = egui::Frame::NONE
+            .fill(Color32::from_black_alpha(90))
+            .stroke(Stroke::new(1.0, Color32::from_white_alpha(61)))
+            .corner_radius(14);
+        let background = ui.painter().add(egui::Shape::Noop);
+        let section = egui::Frame::NONE.inner_margin(egui::Margin::same(24)).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.set_min_height(170.0);
+            ui.spacing_mut().item_spacing.y = 10.0;
             match self.settings_tab {
                 0 => {
-                    ui.label("Memória (RAM) para o jogo");
+                    ui.horizontal(|ui| {
+                        ui.label(medium("Memória (RAM) para o jogo"));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(RichText::new(format!("{} GB", self.cfg.memory_gb)).font(glass::font("medium", 14.0)).color(Color32::from_white_alpha(191)));
+                        });
+                    });
                     let mut gb = self.cfg.memory_gb as f32;
-                    if glass::slider(ui, &bd, accent, &mut gb, 1.0, 16.0, Some(1.0), |v| format!("{} GB", v.round() as u32)).changed() {
+                    if glass::slider(ui, accent, &mut gb, 1.0, 16.0, Some(1.0)).changed() {
                         self.cfg.memory_gb = gb.round() as u32;
                     }
-                    ui.add_space(10.0);
-                    ui.label("Java");
-                    ui.add_space(4.0);
+                    ui.add_space(12.0);
+                    ui.label(medium("Java"));
                     let mut custom = self.java_custom;
                     ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
                         for (value, text) in [(false, "Automático"), (true, "Personalizado")] {
-                            let tint = (custom == value).then_some(accent);
-                            if glass::button(ui, &bd, text, egui::vec2(140.0, 34.0), 14.0, tint, true).clicked() {
+                            let fill = if custom == value { accent } else { Color32::from_white_alpha(15) };
+                            if glass::btn(ui, bd, text, egui::vec2(150.0, 44.0), egui::FontId::proportional(14.0), fill, 46).clicked() {
                                 custom = value;
                             }
                         }
@@ -612,65 +661,91 @@ impl App {
                         std::mem::swap(&mut self.cfg.java_path, &mut self.java_stash);
                         self.java_custom = custom;
                     }
-                    ui.add_space(8.0);
                     if custom {
                         ui.add(
                             egui::TextEdit::singleline(&mut self.cfg.java_path)
                                 .hint_text("Caminho do executável do Java")
-                                .margin(egui::Margin::symmetric(12, 9))
+                                .frame(field.inner_margin(egui::Margin::symmetric(14, 0)))
+                                .font(egui::FontId::proportional(14.0))
+                                .align(egui::Align2::LEFT_CENTER)
+                                .min_size(egui::vec2(0.0, 44.0))
                                 .desired_width(f32::INFINITY),
                         );
                     } else {
-                        ui.weak("O launcher baixa o Java certo sozinho.");
+                        ui.label(note("O launcher baixa o Java certo sozinho.".into()));
                     }
                 }
                 1 => {
-                    ui.label("Brilho do vidro");
-                    glass::slider(ui, &bd, accent, &mut self.cfg.transparency, 0.0, 1.0, None, |v| format!("{:.0}%", v * 100.0));
-                    ui.add_space(10.0);
-                    ui.label("Distorção do vidro (refração nas bordas)");
-                    glass::slider(ui, &bd, accent, &mut self.cfg.distortion, 0.0, 1.0, None, |v| format!("{:.0}%", v * 100.0));
-                    ui.add_space(10.0);
+                    ui.spacing_mut().item_spacing.y = 6.0;
+                    ui.label(medium("Brilho do vidro"));
+                    glass::slider(ui, accent, &mut self.cfg.transparency, 0.0, 1.0, None);
+                    ui.add_space(14.0);
+                    ui.label(medium("Distorção do vidro (refração nas bordas)"));
+                    glass::slider(ui, accent, &mut self.cfg.distortion, 0.0, 1.0, None);
+                    ui.add_space(14.0);
                     ui.horizontal(|ui| {
-                        ui.label("Cor de destaque");
-                        ui.color_edit_button_srgb(&mut self.cfg.accent);
+                        ui.set_min_height(44.0);
+                        ui.label(medium("Cor de destaque"));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            field.corner_radius(12).inner_margin(egui::Margin::same(3)).show(ui, |ui| {
+                                ui.spacing_mut().interact_size = egui::vec2(48.0, 28.0);
+                                ui.color_edit_button_srgb(&mut self.cfg.accent);
+                            });
+                        });
                     });
-                    ui.add_space(10.0);
-                    glass::toggle(ui, &bd, accent, &mut self.cfg.reduce_transparency, "Reduzir transparência (superfícies opacas)");
-                    glass::toggle(ui, &bd, accent, &mut self.cfg.reduce_motion, "Reduzir movimento (sem animações)");
+                    ui.add_space(14.0);
+                    glass::check_row(ui, accent, &mut self.cfg.reduce_transparency, "Reduzir transparência (superfícies opacas)");
+                    ui.add_space(14.0);
+                    glass::check_row(ui, accent, &mut self.cfg.reduce_motion, "Reduzir movimento (sem animações)");
                 }
                 _ => {
-                    ui.label("Renderizador do launcher (vale na próxima abertura)");
+                    ui.label(medium("Renderizador do launcher (vale na próxima abertura)"));
                     let label = |r: &str| match r {
                         "vulkan" => "Vulkan",
                         "opengl" => "OpenGL",
                         _ => "Automático (Vulkan só se a GPU suportar)",
                     };
-                    egui::ComboBox::from_id_salt("renderer")
-                        .selected_text(label(&self.cfg.renderer))
-                        .width(300.0)
-                        .show_ui(ui, |ui| {
-                            for r in ["auto", "vulkan", "opengl"] {
-                                ui.selectable_value(&mut self.cfg.renderer, r.to_string(), label(r));
-                            }
-                        });
-                    ui.weak(format!("Em uso agora: {}", ACTIVE_GFX.lock().unwrap()));
-                    ui.add_space(14.0);
-                    ui.label(format!("Phalanx {}", update::VERSION));
+                    ui.scope(|ui| {
+                        ui.spacing_mut().interact_size.y = 44.0;
+                        ui.spacing_mut().button_padding.x = 14.0;
+                        let w = &mut ui.visuals_mut().widgets;
+                        for s in [&mut w.inactive, &mut w.hovered, &mut w.active, &mut w.open] {
+                            s.weak_bg_fill = Color32::from_rgb(22, 24, 31);
+                            s.bg_stroke = Stroke::new(1.0, Color32::from_white_alpha(61));
+                            s.corner_radius = egui::CornerRadius::same(14);
+                            s.expansion = 0.0;
+                        }
+                        egui::ComboBox::from_id_salt("renderer")
+                            .selected_text(RichText::new(label(&self.cfg.renderer)).size(14.0))
+                            .width(ui.available_width())
+                            .show_ui(ui, |ui| {
+                                for r in ["auto", "vulkan", "opengl"] {
+                                    ui.selectable_value(&mut self.cfg.renderer, r.to_string(), label(r));
+                                }
+                            });
+                    });
+                    ui.label(note(format!("Em uso agora: {}", ACTIVE_GFX.lock().unwrap())));
+                    ui.add_space(12.0);
+                    let (line, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
+                    ui.painter().rect_filled(line, 0, Color32::from_white_alpha(31));
+                    ui.add_space(12.0);
+                    ui.spacing_mut().item_spacing.y = 6.0;
+                    ui.label(RichText::new(format!("Phalanx {}", update::VERSION)).font(glass::font("semibold", 14.0)).color(Color32::WHITE));
                     let mut pre = self.cfg.prereleases.unwrap_or(false);
-                    if glass::toggle(ui, &bd, accent, &mut pre, "Receber pré-releases (vale na próxima abertura)").changed() {
+                    if glass::check_row(ui, accent, &mut pre, "Receber pré-releases (vale na próxima abertura)").changed() {
                         self.cfg.prereleases = Some(pre);
                     }
                     if let Some(m) = update::status().message() {
-                        ui.add(egui::Label::new(RichText::new(m).weak()).wrap().selectable(true));
+                        ui.add(egui::Label::new(note(m)).wrap().selectable(true));
                     }
                 }
             }
         });
+        ui.painter().set(background, egui::Shape::Vec(glass::panel(bd, section.response.rect, 28.0, 36, false)));
 
         // Salvar fica fora do cartão: vale para todas as abas
-        ui.add_space(14.0);
-        if glass::button(ui, &bd, "Salvar", egui::vec2(112.0, 38.0), 15.0, None, true).clicked() {
+        ui.add_space(14.0 - ui.spacing().item_spacing.y);
+        if glass::btn(ui, bd, "Salvar", egui::vec2(130.0, 44.0), glass::font("semibold", 15.0), accent, 77).clicked() {
             save_config(&self.cfg);
         }
     }
@@ -781,7 +856,6 @@ impl eframe::App for App {
         // fundo do vidro: refaz quando a cor de destaque muda e cobre a janela inteira
         if self.cfg.accent != self.bd_accent {
             self.bd_accent = self.cfg.accent;
-            self.bd.set_accent(self.cfg.accent);
             setup_style(&ctx, self.cfg.accent);
         }
         self.bd.win = ui.max_rect();
@@ -790,6 +864,14 @@ impl eframe::App for App {
         self.bd.reduce_motion = self.cfg.reduce_motion;
         self.bd.distortion = self.cfg.distortion.clamp(0.0, 1.0);
         self.bd.paint_background(ui.painter());
+        if !MULTIMODPACK {
+            let win = self.bd.win;
+            match self.page {
+                Page::Library => self.bd.paint_planet(ui.painter(), egui::pos2(win.right() - 180.0, win.top() + 160.0), true),
+                Page::Settings => self.bd.paint_planet(ui.painter(), egui::pos2(win.right() - 50.0, win.top() + 10.0), false),
+                _ => {}
+            }
+        }
         let bd = self.bd.clone();
 
         // um modpack só: sem barra lateral (conta e Ajustes ficam na própria tela inicial)
