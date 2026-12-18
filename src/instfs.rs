@@ -14,13 +14,16 @@ pub fn tail_text(path: &Path, max_lines: usize, max_bytes: u64) -> Option<String
     let mut f = std::fs::File::open(path).ok()?;
     let len = f.metadata().ok()?.len();
     let start = len.saturating_sub(max_bytes);
-    f.seek(SeekFrom::Start(start)).ok()?;
+    // lê um byte a mais antes do corte: se ele já for uma quebra de linha, a primeira linha está inteira
+    let from = start.saturating_sub(1);
+    f.seek(SeekFrom::Start(from)).ok()?;
     let mut buf = Vec::new();
-    f.take(max_bytes).read_to_end(&mut buf).ok()?;
+    f.take(max_bytes + (start - from)).read_to_end(&mut buf).ok()?;
     let mut bytes = buf.as_slice();
     if start > 0 {
-        if let Some(i) = bytes.iter().position(|b| *b == b'\n') {
-            bytes = &bytes[i + 1..];
+        match bytes.iter().position(|b| *b == b'\n') {
+            Some(i) => bytes = &bytes[i + 1..],
+            None => bytes = &bytes[(start - from) as usize..], // sem quebra: só tira o byte extra
         }
     }
     let text = String::from_utf8_lossy(bytes);
@@ -35,7 +38,8 @@ pub fn human_bytes(n: u64) -> String {
         return format!("{n} B");
     }
     let (mut v, mut i) = (n as f64 / 1024.0, 0);
-    while v >= 1024.0 && i < UNITS.len() - 1 {
+    // compara o valor já arredondado: 1 048 575 B viraria "1024 KB" em vez de "1 MB"
+    while (v * 10.0).round() / 10.0 >= 1024.0 && i < UNITS.len() - 1 {
         v /= 1024.0;
         i += 1;
     }
@@ -163,6 +167,15 @@ mod tests {
     }
 
     #[test]
+    fn tail_text_keeps_a_whole_first_line_when_the_cut_is_on_a_line_break() {
+        let d = tempdir().unwrap();
+        let p = d.path().join("a.log");
+        std::fs::write(&p, "A\nB\nC\n").unwrap();
+        // 4 bytes finais: "B\nC\n"; o corte cai logo depois do "\n" de A, então B está inteira
+        assert_eq!(tail_text(&p, 500, 4).unwrap(), "B\nC");
+    }
+
+    #[test]
     fn tail_text_missing_is_none() {
         let d = tempdir().unwrap();
         assert_eq!(tail_text(&d.path().join("nada.log"), 500, 1024), None);
@@ -215,6 +228,7 @@ mod tests {
     #[test]
     fn human_bytes_examples() {
         assert_eq!(human_bytes(0), "0 B");
+        assert_eq!(human_bytes(1_048_575), "1 MB", "arredondar não pode dar \"1024 KB\"");
         assert_eq!(human_bytes(512), "512 B");
         assert_eq!(human_bytes(1536), "1,5 KB");
         assert_eq!(human_bytes(12_897_484), "12,3 MB");

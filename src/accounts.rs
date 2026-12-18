@@ -46,6 +46,8 @@ struct FileFormat {
 pub struct Accounts {
     list: Vec<Account>,
     active: String,
+    /// o arquivo existe mas não foi lido: não grava por cima dele
+    unreadable: bool,
 }
 
 pub fn accounts_path() -> PathBuf {
@@ -66,13 +68,17 @@ impl Accounts {
     pub fn default_with(nick: &str) -> Accounts {
         let name = if crate::launcher::valid_nick(nick) { nick } else { "Player" };
         let acc = offline_account(name);
-        Accounts { active: acc.id.clone(), list: vec![acc] }
+        Accounts { active: acc.id.clone(), list: vec![acc], unreadable: false }
     }
 
     /// Lê o arquivo; ausente, corrompido ou sem conta válida vira uma conta com `fallback_nick`.
     /// Nomes inválidos e repetidos (sem diferenciar maiúsculas) são descartados.
     pub fn load_in(path: &Path, fallback_nick: &str) -> Accounts {
-        let Ok(bytes) = std::fs::read(path) else { return Accounts::default_with(fallback_nick) };
+        let bytes = match std::fs::read(path) {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Accounts::default_with(fallback_nick),
+            Err(_) => return Accounts { unreadable: true, ..Accounts::default_with(fallback_nick) },
+        };
         // lê conta por conta: uma entrada que esta versão não entende (ex.: um tipo futuro) não leva as outras junto
         let value: Option<serde_json::Value> = serde_json::from_slice(&bytes).ok();
         let entries: Vec<serde_json::Value> = value.as_ref().and_then(|v| v["accounts"].as_array().cloned()).unwrap_or_default();
@@ -98,11 +104,14 @@ impl Accounts {
             return Accounts::default_with(fallback_nick);
         }
         let active = if list.iter().any(|a| a.id == active_id) { active_id } else { list[0].id.clone() };
-        Accounts { list, active }
+        Accounts { list, active, unreadable: false }
     }
 
     /// Grava em `.tmp` e renomeia.
     pub fn save_in(&self, path: &Path) -> anyhow::Result<()> {
+        if self.unreadable {
+            anyhow::bail!("não consegui ler {}; não vou sobrescrevê-lo", path.display());
+        }
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -162,6 +171,15 @@ impl Accounts {
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn unreadable_file_is_never_overwritten() {
+        let d = tempdir().unwrap();
+        let dir_as_file = d.path().join("accounts.json");
+        std::fs::create_dir(&dir_as_file).unwrap();
+        let a = Accounts::load_in(&dir_as_file, "Stella");
+        assert!(a.save_in(&dir_as_file).is_err());
+    }
 
     fn names(a: &Accounts) -> Vec<&str> {
         a.list().iter().map(|x| x.name.as_str()).collect()

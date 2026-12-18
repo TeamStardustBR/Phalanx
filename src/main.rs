@@ -258,6 +258,9 @@ struct App {
     /// Página de detalhes: menu ··· aberto?, confirmação de remoção, erro, aba e contagem de mods em cache.
     detail_menu: bool,
     confirm_remove: bool,
+    /// resultado de "Remover", que roda numa thread (apagar a instância pode demorar)
+    remove_result: Arc<Mutex<Option<Result<(), String>>>>,
+    remove_busy: bool,
     detail_error: Option<String>,
     detail_tab: usize,
     detail_cache: Option<(String, Option<usize>)>,
@@ -380,6 +383,8 @@ impl App {
             detail_menu: std::env::var("PHALANX_DETAIL_MENU").is_ok(),
             confirm_remove: std::env::var("PHALANX_DETAIL_CONFIRM").is_ok(),
             detail_error: None,
+            remove_result: Arc::new(Mutex::new(None)),
+            remove_busy: false,
             detail_tab: std::env::var("PHALANX_DETAIL_TAB").ok().and_then(|v| v.parse().ok()).unwrap_or(0).min(3),
             accounts,
             profile: Default::default(),
@@ -437,7 +442,8 @@ impl App {
         let (cfg, phase, ctx) = (self.cfg.clone(), self.phase.clone(), ctx.clone());
         let (slug, library) = (slug.to_string(), self.library.clone());
         std::thread::spawn(move || {
-            let result = (|| -> Result<()> {
+            // um pânico aqui deixaria a fase em "Trabalhando" para sempre (e o botão Jogar travado)
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<()> {
                 let rt = tokio::runtime::Runtime::new()?;
                 let l = rt.block_on(launcher::prepare(&launcher::PrepareOpts {
                     slug: &slug,
@@ -469,7 +475,8 @@ impl App {
                     bail!(game_exit_error(&status.to_string(), &log));
                 }
                 Ok(())
-            })();
+            }))
+            .unwrap_or_else(|_| Err(anyhow::anyhow!("erro interno ao preparar ou abrir o jogo")));
             *phase.lock().unwrap() = match result {
                 Ok(()) => Phase::Idle,
                 Err(e) => Phase::Error(format!("{e:#}")),

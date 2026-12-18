@@ -3,7 +3,7 @@ use crate::{App, Page, Phase, accent_of, fmt, glass, instance, launcher, library
 use eframe::egui::{self, Color32, RichText, vec2};
 use library::Library;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 /// Programa que abre uma pasta no gerenciador de arquivos de cada sistema.
 pub fn opener_command(os: &str) -> &'static str {
@@ -32,14 +32,16 @@ pub fn header_line(installed_mc: Option<&str>, playtime_secs: u64, last_played: 
 
 /// Remove o modpack: apaga a pasta da instância e a entrada da biblioteca (e grava). O Stardust RP
 /// nunca é removido e nada é apagado se o slug não estiver na biblioteca. O erro vem em português.
-pub fn remove_modpack(base: &Path, lib: &mut Library, lib_path: &Path, slug: &str) -> Result<(), String> {
+pub fn remove_modpack(base: &Path, lib: &Mutex<Library>, lib_path: &Path, slug: &str) -> Result<(), String> {
     if slug == library::DEFAULT_SLUG {
         return Err(library::LibraryError::IsDefault.to_string());
     }
-    if lib.get(slug).is_none() {
+    if lib.lock().unwrap().get(slug).is_none() {
         return Err(library::LibraryError::NotFound.to_string());
     }
+    // apagar a pasta pode demorar: sem segurar o cadeado da biblioteca
     instance::remove_in(base, slug).map_err(|e| format!("{e:#}"))?;
+    let mut lib = lib.lock().unwrap();
     lib.remove(slug).map_err(|e| e.to_string())?;
     lib.save(lib_path).map_err(|e| format!("{e:#}"))?;
     Ok(())
@@ -274,9 +276,9 @@ impl App {
             ui.add_space(8.0);
             self.add_mods_section(ui, slug, info.as_ref().map(|i| i.mc.as_str()));
             ui.add_space(10.0);
-            let extras = self.tabs.extras.get(slug).cloned().unwrap_or_default();
+            let extras = self.tabs.extras.get(slug).map_or(&[][..], |v| v.as_slice());
             let rows = if rows.is_some() || !extras.is_empty() {
-                Some(Arc::new(crate::ui_tabs::merge_rows(rows.as_deref().map_or(&[][..], |v| v.as_slice()), &extras)))
+                Some(crate::ui_tabs::merge_rows(rows.as_deref().map_or(&[][..], |v| v.as_slice()), extras))
             } else {
                 None
             };
@@ -289,7 +291,7 @@ impl App {
                         .auto_shrink([false, true])
                         .show_rows(ui, row_h, rows.len(), |ui, range| {
                             for r in &rows[range] {
-                                let tex = r.icon_url.as_ref().and_then(|u| self.icons.get(u));
+                                let tex = r.icon_url.and_then(|u| self.icons.get(u));
                                 ui.horizontal(|ui| {
                                     match &tex {
                                         Some(t) => {
@@ -301,21 +303,21 @@ impl App {
                                         }
                                     }
                                     ui.vertical(|ui| {
-                                        ui.add(egui::Label::new(RichText::new(&r.title).size(15.0)).truncate());
-                                        let mut sub = if r.version.is_empty() { r.file.clone() } else { format!("{} · {}", r.version, r.file) };
+                                        ui.add(egui::Label::new(RichText::new(r.title).size(15.0)).truncate());
+                                        let mut sub = if r.version.is_empty() { r.file.to_string() } else { format!("{} · {}", r.version, r.file) };
                                         if r.extra_id.is_some() {
                                             sub = format!("adicionado por você · {sub}");
                                         }
                                         ui.add(egui::Label::new(RichText::new(sub).size(12.0).weak()).truncate());
                                     });
-                                    if let Some(id) = &r.extra_id {
+                                    if let Some(id) = r.extra_id {
                                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                            if confirming.as_deref() == Some(id.as_str()) {
+                                            if confirming.as_deref() == Some(id) {
                                                 if glass::button(ui, &bd, "Remover mesmo", vec2(130.0, 28.0), 13.0, Some(Color32::from_rgb(200, 70, 70)), !task_busy).clicked() {
-                                                    remove_id = Some(id.clone());
+                                                    remove_id = Some(id.to_string());
                                                 }
                                             } else if glass::button(ui, &bd, "Remover…", vec2(100.0, 28.0), 13.0, None, !task_busy).clicked() {
-                                                ask_id = Some(id.clone());
+                                                ask_id = Some(id.to_string());
                                             }
                                         });
                                     }
@@ -359,12 +361,19 @@ impl App {
             self.detail_menu = false;
             self.confirm_remove = true;
         }
-        if do_remove {
-            let result = {
-                let mut lib = self.library.lock().unwrap();
-                remove_modpack(&crate::paths::data_dir(), &mut lib, &library::library_path(), slug)
-            };
-            match result {
+        if do_remove && !self.remove_busy {
+            self.remove_busy = true;
+            let (lib, out, c, slug) = (self.library.clone(), self.remove_result.clone(), ctx.clone(), slug.to_string());
+            std::thread::spawn(move || {
+                let r = remove_modpack(&crate::paths::data_dir(), &lib, &library::library_path(), &slug);
+                *out.lock().unwrap() = Some(r);
+                c.request_repaint();
+            });
+        }
+        let finished = self.remove_result.lock().unwrap().take();
+        if let Some(r) = finished {
+            self.remove_busy = false;
+            match r {
                 Ok(()) => {
                     self.instances.remove(slug);
                     self.leave_detail();
@@ -410,13 +419,14 @@ mod tests {
         let mut lib = Library::load(&path);
         lib.add("pack-a", 5).unwrap();
         lib.save(&path).unwrap();
+        let lib = Mutex::new(lib);
         let dir = crate::instance::instance_dir_in(base.path(), "pack-a");
         std::fs::create_dir_all(dir.join("mods")).unwrap();
         std::fs::write(dir.join("mods/x.jar"), b"x").unwrap();
 
-        remove_modpack(base.path(), &mut lib, &path, "pack-a").unwrap();
+        remove_modpack(base.path(), &lib, &path, "pack-a").unwrap();
         assert!(!dir.exists(), "a pasta da instância tem que sumir");
-        assert!(lib.get("pack-a").is_none());
+        assert!(lib.lock().unwrap().get("pack-a").is_none());
         assert!(Library::load(&path).get("pack-a").is_none(), "e a biblioteca no disco também");
     }
 
@@ -424,13 +434,13 @@ mod tests {
     fn remove_modpack_refuses_default_and_unknown() {
         let base = tempdir().unwrap();
         let path = base.path().join("library.json");
-        let mut lib = Library::load(&path);
+        let lib = Mutex::new(Library::load(&path));
         let dir = crate::instance::instance_dir_in(base.path(), library::DEFAULT_SLUG);
         std::fs::create_dir_all(&dir).unwrap();
-        let e = remove_modpack(base.path(), &mut lib, &path, library::DEFAULT_SLUG).unwrap_err();
+        let e = remove_modpack(base.path(), &lib, &path, library::DEFAULT_SLUG).unwrap_err();
         assert!(e.contains("padrão"), "{e}");
         assert!(dir.is_dir(), "a instância do Stardust não pode ser tocada");
-        let e = remove_modpack(base.path(), &mut lib, &path, "nao-existe").unwrap_err();
+        let e = remove_modpack(base.path(), &lib, &path, "nao-existe").unwrap_err();
         assert!(e.contains("não encontrado"), "{e}");
     }
 }

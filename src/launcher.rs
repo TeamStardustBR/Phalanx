@@ -176,7 +176,8 @@ fn game_job(url: String, dest: PathBuf, sha1: Option<&str>) -> Result<Job> {
     Ok(Job { urls: vec![url], dest, hash: Some((Algo::Sha1, sha1.into())) })
 }
 
-/// O sha1 que o Maven publica ao lado do jar (`<jar>.sha1`).
+/// O sha1 que o Maven publica ao lado do jar (`<jar>.sha1`). Vem do mesmo host (https, da lista
+/// permitida) que o jar: garante que o download não corrompeu, mas não é uma fonte independente.
 async fn maven_sha1(client: &reqwest::Client, jar_url: &str) -> Result<String> {
     let text = client.get(format!("{jar_url}.sha1")).send().await?.error_for_status()?.text().await?;
     let h = text.split_whitespace().next().unwrap_or("");
@@ -343,9 +344,7 @@ async fn download_mrpack(client: &reqwest::Client, root: &Path, slug: &str, v: &
     let job = Job {
         urls: vec![url.to_string()],
         dest: dest.clone(),
-        hash: f["hashes"]["sha512"]
-            .as_str()
-            .map(|h| (Algo::Sha512, h.to_string())),
+        hash: Some((Algo::Sha512, f["hashes"]["sha512"].as_str().context("o .mrpack veio sem sha512")?.to_string())),
     };
     ensure_file(client, &job).await?;
     Ok(dest)

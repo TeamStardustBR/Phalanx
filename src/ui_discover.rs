@@ -29,7 +29,7 @@ pub(crate) struct Discover {
     pub(crate) install_errors: std::collections::HashMap<String, String>,
     pub(crate) install_result: Arc<Mutex<Option<(String, Result<(String, crate::modrinth::ProjectMeta), String>)>>>,
     pub(crate) loading: bool,
-    pub(crate) results: Option<search::Page>,
+    pub(crate) results: Option<Arc<search::Page>>,
     pub(crate) error: Option<String>,
     pub(crate) incoming: Incoming,
 }
@@ -122,7 +122,12 @@ pub(crate) fn spawn_search(d: &mut Discover, ctx: &egui::Context) {
                 }
             })
         });
-        *out.lock().unwrap() = Some((seq, res));
+        let mut slot = out.lock().unwrap();
+        // uma busca antiga e lenta não pode sobrescrever o resultado de uma mais nova ainda não lido
+        if slot.as_ref().is_none_or(|(s, _)| *s < seq) {
+            *slot = Some((seq, res));
+        }
+        drop(slot);
         ctx.request_repaint();
     });
 }
@@ -136,7 +141,7 @@ impl Discover {
         self.loading = false;
         match res {
             Ok(page) => {
-                self.results = Some(page);
+                self.results = Some(Arc::new(page));
                 self.error = None;
             }
             Err(e) => self.error = Some(e),
@@ -242,7 +247,8 @@ impl App {
             });
             ui.add_space(8.0);
         }
-        let hits = self.discover.results.as_ref().map(|p| p.hits.clone());
+        let page = self.discover.results.clone(); // Arc: copiar a página inteira a cada quadro era caro
+        let hits = page.as_deref().map(|p| &p.hits);
         match hits {
             None if self.discover.loading => {
                 ui.weak("Buscando…");
@@ -253,7 +259,7 @@ impl App {
             }
             Some(hits) => {
                 let busy = matches!(*self.phase.lock().unwrap(), Phase::Working | Phase::Playing);
-                for h in &hits {
+                for h in hits.iter() {
                     let in_library = self.library.lock().unwrap().get(&h.slug).is_some();
                     if in_library && self.discover.hide_installed {
                         continue;
@@ -464,7 +470,7 @@ mod tests {
         let mut d = Discover::default();
         d.seq = 5;
         d.loading = true;
-        d.results = Some(page(1));
+        d.results = Some(Arc::new(page(1)));
         assert!(!d.accept(4, Ok(page(99))));
         assert!(d.loading, "resultado velho não encerra a busca atual");
         assert_eq!(d.results.as_ref().unwrap().total, 1);
@@ -478,7 +484,7 @@ mod tests {
         let mut d = Discover::default();
         d.seq = 2;
         d.loading = true;
-        d.results = Some(page(3));
+        d.results = Some(Arc::new(page(3)));
         assert!(d.accept(2, Err("sem internet".into())));
         assert!(!d.loading);
         assert_eq!(d.error.as_deref(), Some("sem internet"));

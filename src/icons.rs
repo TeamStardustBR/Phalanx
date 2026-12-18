@@ -115,7 +115,8 @@ impl IconCache {
 /// apagado do cache (a próxima sessão baixa de novo).
 fn spawn_fetch(dir: PathBuf, url: String, tx: Sender<(String, Option<egui::ColorImage>)>, ctx: egui::Context) {
     std::thread::spawn(move || {
-        let img = load_icon_bytes(&dir, &url, fetch_blocking).and_then(|b| decode_icon_bytes(&b));
+        // um decoder que dê pânico numa imagem malformada não pode deixar o ícone "carregando" para sempre
+        let img = std::panic::catch_unwind(|| load_icon_bytes(&dir, &url, fetch_blocking).and_then(|b| decode_icon_bytes(&b))).unwrap_or(None);
         if img.is_none() {
             let _ = std::fs::remove_file(cache_file(&dir, &url));
         }

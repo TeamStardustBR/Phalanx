@@ -103,7 +103,10 @@ pub fn pick_version_pinned<'a>(versions: &'a Value, installed: Option<&str>) -> 
     installed
         .and_then(|want| {
             versions.as_array()?.iter().find(|v| {
-                v["version_number"].as_str() == Some(want) && v["loaders"].as_array().is_some_and(|l| l.iter().any(|x| x == "fabric"))
+                v["version_number"].as_str() == Some(want)
+                    && v["loaders"].as_array().is_some_and(|l| l.iter().any(|x| x == "fabric"))
+                    // uma versão instalada com `--mc` antigo não pode ser refeita: o pack não rodaria
+                    && v["game_versions"].as_array().is_some_and(|g| g.iter().filter_map(|x| x.as_str()).any(mc_supported))
             })
         })
         .or_else(|| pick_version(versions))
@@ -208,29 +211,25 @@ pub fn chunk_hashes(hashes: &[String], n: usize) -> Vec<Vec<String>> {
 }
 
 /// Resolve os mods do pack: hashes → versões (`POST /v2/version_files`) → projetos (`GET /v2/projects`).
-/// Um bloco que falha não derruba os outros; se NENHUMA requisição funcionar (sem internet), devolve erro
-/// para não guardar no cache linhas só com nome de arquivo.
+/// Se algum bloco de requisições falhar, devolve erro: assim linhas só com nome de arquivo (sem os
+/// nomes dos mods) nunca vão para o cache, que vale até a versão do pack mudar.
 pub async fn resolve_mods(client: &reqwest::Client, files: &[IndexFile]) -> anyhow::Result<Vec<ModRow>> {
     let hashes: Vec<String> = files.iter().map(|f| f.sha1.clone()).collect();
     let mut versions = serde_json::Map::new();
-    let mut any_ok = false;
+    let mut failed = false;
     for chunk in chunk_hashes(&hashes, 100) {
         let resp = client
             .post("https://api.modrinth.com/v2/version_files")
             .json(&json!({"hashes": chunk, "algorithm": "sha1"}))
             .send()
             .await;
-        if let Ok(r) = resp {
-            if r.status().is_success() {
-                if let Ok(Value::Object(m)) = r.json::<Value>().await {
-                    any_ok = true;
-                    versions.extend(m);
-                }
-            }
+        match resp {
+            Ok(r) if r.status().is_success() => match r.json::<Value>().await {
+                Ok(Value::Object(m)) => versions.extend(m),
+                _ => failed = true,
+            },
+            _ => failed = true,
         }
-    }
-    if !files.is_empty() && !any_ok {
-        bail!("não consegui falar com o Modrinth (sem internet?)");
     }
     let mut ids: Vec<String> = versions.values().filter_map(|v| v["project_id"].as_str().map(str::to_string)).collect();
     ids.sort();
@@ -238,13 +237,16 @@ pub async fn resolve_mods(client: &reqwest::Client, files: &[IndexFile]) -> anyh
     let mut projects = Vec::new();
     for chunk in ids.chunks(100) {
         let resp = client.get("https://api.modrinth.com/v2/projects").query(&[("ids", serde_json::to_string(chunk)?)]).send().await;
-        if let Ok(r) = resp {
-            if r.status().is_success() {
-                if let Ok(Value::Array(a)) = r.json::<Value>().await {
-                    projects.extend(a);
-                }
-            }
+        match resp {
+            Ok(r) if r.status().is_success() => match r.json::<Value>().await {
+                Ok(Value::Array(a)) => projects.extend(a),
+                _ => failed = true,
+            },
+            _ => failed = true,
         }
+    }
+    if failed {
+        bail!("não consegui falar com o Modrinth (sem internet?)");
     }
     Ok(rows_from(files, &Value::Object(versions), &Value::Array(projects)))
 }
@@ -412,6 +414,11 @@ mod tests {
         assert_eq!(pick_version_pinned(&v, Some("1.0.0")).unwrap()["id"], "old");
         assert_eq!(pick_version_pinned(&v, Some("0.5.0")).unwrap()["id"], "new");
         assert_eq!(pick_version_pinned(&v, None).unwrap()["id"], "new");
+        // instalada com um Minecraft que o launcher não suporta: não fixa, pega a mais nova que serve
+        let mut stale = ver("stale", "release", &["fabric"], &["1.18.2"]);
+        stale["version_number"] = json!("0.1.0");
+        let v = json!([mk("new", "2.0.0"), stale]);
+        assert_eq!(pick_version_pinned(&v, Some("0.1.0")).unwrap()["id"], "new");
     }
 
     #[test]

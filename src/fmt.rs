@@ -37,14 +37,21 @@ pub fn ago(now: u64, then: Option<u64>) -> String {
 
 /// "684", "1,2 mil", "15,4 mi", "19,63 mi": no máximo 2 casas, sem zeros sobrando, vírgula decimal.
 pub fn compact_count(n: u64) -> String {
-    let (div, unit) = match n {
-        0..1_000 => return n.to_string(),
-        1_000..1_000_000 => (1_000.0, "mil"),
-        1_000_000..1_000_000_000 => (1_000_000.0, "mi"),
-        _ => (1_000_000_000.0, "bi"),
+    const UNITS: [(f64, &str); 3] = [(1_000.0, "mil"), (1_000_000.0, "mi"), (1_000_000_000.0, "bi")];
+    if n < 1_000 {
+        return n.to_string();
+    }
+    let mut i = match n {
+        1_000..1_000_000 => 0,
+        1_000_000..1_000_000_000 => 1,
+        _ => 2,
     };
-    let text = format!("{:.2}", n as f64 / div);
-    format!("{} {unit}", text.trim_end_matches('0').trim_end_matches('.').replace('.', ","))
+    // 999 999 arredonda para "1000 mil": nesse caso a unidade seguinte é a certa
+    if i < 2 && (n as f64 / UNITS[i].0 * 100.0).round() >= 100_000.0 {
+        i += 1;
+    }
+    let text = format!("{:.2}", n as f64 / UNITS[i].0);
+    format!("{} {}", text.trim_end_matches('0').trim_end_matches('.').replace('.', ","), UNITS[i].1)
 }
 
 /// Dias desde 1970-01-01 para uma data do calendário gregoriano (algoritmo "days from civil").
@@ -163,6 +170,8 @@ mod tests {
         assert_eq!(compact_count(15_400_000), "15,4 mi");
         assert_eq!(compact_count(19_628_427), "19,63 mi");
         assert_eq!(compact_count(2_000_000_000), "2 bi");
+        assert_eq!(compact_count(999_999), "1 mi", "arredondar não pode dar \"1000 mil\"");
+        assert_eq!(compact_count(999_994), "999,99 mil");
     }
 
     #[test]

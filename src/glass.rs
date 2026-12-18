@@ -89,23 +89,34 @@ impl Backdrop {
             let c = |j: usize| (a[j] + (b[j] - a[j]) * k) as u8;
             Color32::from_rgb(c(0), c(1), c(2)).gamma_multiply(opacity)
         };
-        let mut m = Mesh::default();
-        for ring_i in 0..=RINGS {
-            for s in 0..SEG {
-                let a = s as f32 / SEG as f32 * 2.0 * PI;
-                let p = center + vec2(a.cos(), a.sin()) * (r * ring_i as f32 / RINGS as f32);
-                m.vertices.push(Vertex { pos: p, uv: WHITE_UV, color: color(p) });
+        // a malha só muda quando o centro muda (janela redimensionada): o resto do tempo é reaproveitada
+        let key = egui::Id::NULL.with(("planet-mesh", ring));
+        let cached = painter.ctx().data(|d| d.get_temp::<(Pos2, Arc<Mesh>)>(key));
+        let mesh = match cached {
+            Some((c, m)) if c == center => m,
+            _ => {
+            let mut m = Mesh::default();
+            for ring_i in 0..=RINGS {
+                for s in 0..SEG {
+                    let a = s as f32 / SEG as f32 * 2.0 * PI;
+                    let p = center + vec2(a.cos(), a.sin()) * (r * ring_i as f32 / RINGS as f32);
+                    m.vertices.push(Vertex { pos: p, uv: WHITE_UV, color: color(p) });
+                }
             }
-        }
-        for ring_i in 0..RINGS {
-            for s in 0..SEG {
-                let t = (s + 1) % SEG;
-                let (a0, a1) = ((ring_i * SEG + s) as u32, (ring_i * SEG + t) as u32);
-                let (b0, b1) = (a0 + SEG as u32, a1 + SEG as u32);
-                m.indices.extend([a0, a1, b0, a1, b1, b0]);
+            for ring_i in 0..RINGS {
+                for s in 0..SEG {
+                    let t = (s + 1) % SEG;
+                    let (a0, a1) = ((ring_i * SEG + s) as u32, (ring_i * SEG + t) as u32);
+                    let (b0, b1) = (a0 + SEG as u32, a1 + SEG as u32);
+                    m.indices.extend([a0, a1, b0, a1, b1, b0]);
+                }
             }
-        }
-        painter.add(Shape::mesh(m));
+                let m = Arc::new(m);
+                painter.ctx().data_mut(|d| d.insert_temp(key, (center, m.clone())));
+                m
+            }
+        };
+        painter.add(Shape::mesh(mesh));
         if ring {
             let c = center + vec2(-10.0, 25.0);
             let (sin, cos) = (-16f32).to_radians().sin_cos();
@@ -880,6 +891,16 @@ pub fn tabs(ui: &mut egui::Ui, bd: &Backdrop, accent: Color32, labels: &[&str], 
     resp
 }
 
+/// Estado da direção da cápsula: `(último alvo, descendo?)`. A primeira chamada guarda o alvo sem
+/// mudar o sentido; depois, um alvo diferente decide o sentido e o mesmo alvo o mantém.
+fn next_dir(prev: Option<(f32, bool)>, top: f32) -> (f32, bool) {
+    match prev {
+        Some((p, down)) if top == p => (top, down),
+        Some((p, _)) => (top, top > p),
+        None => (top, true),
+    }
+}
+
 /// Bordas (topo, base) animadas de uma cápsula que desliza na vertical: a borda da frente sai
 /// primeiro e a de trás corre atrás. `id` identifica a cápsula; `origin` é o topo do contêiner.
 pub fn slide_edges(ctx: &egui::Context, bd: &Backdrop, id: egui::Id, origin: f32, top: f32, bottom: f32) -> (f32, f32) {
@@ -887,11 +908,8 @@ pub fn slide_edges(ctx: &egui::Context, bd: &Backdrop, id: egui::Id, origin: f32
     // mudando de tamanho), a cápsula vai junto, sem reiniciar a animação nem trocar o sentido
     let (top, bottom) = (top - origin, bottom - origin);
     let dir_id = id.with("dir");
-    // guarda o alvo anterior desde o primeiro quadro; senão a primeira troca sempre contaria como "descendo"
-    let (prev, mut down) = ctx.data_mut(|d| d.get_temp::<(f32, bool)>(dir_id)).unwrap_or((top, true));
-    if top != prev {
-        down = top > prev;
-    }
+    let prev = ctx.data_mut(|d| d.get_temp::<(f32, bool)>(dir_id));
+    let (_, down) = next_dir(prev, top);
     ctx.data_mut(|d| d.insert_temp(dir_id, (top, down)));
     let (lead, trail) = (bd.t(0.16), bd.t(0.38));
     let (t_top, t_bot) = if down { (trail, lead) } else { (lead, trail) };
@@ -959,6 +977,17 @@ mod tests {
         assert!((reveal_progress(0.5, 1.0).unwrap() - 0.5).abs() < 1e-6);
         assert_eq!(reveal_progress(1.0, 1.0), None);
         assert_eq!(reveal_progress(0.1, 0.0), None); // reduzir movimento: sem animação
+    }
+
+    #[test]
+    fn slide_direction_follows_the_target_and_survives_repeated_frames() {
+        use super::next_dir;
+        let first = next_dir(None, 100.0);
+        assert_eq!(first, (100.0, true));
+        let up = next_dir(Some(first), 40.0); // foi para cima
+        assert_eq!(up, (40.0, false));
+        assert_eq!(next_dir(Some(up), 40.0), (40.0, false), "mesmo alvo: mantém o sentido");
+        assert_eq!(next_dir(Some(up), 90.0), (90.0, true));
     }
 
     #[test]

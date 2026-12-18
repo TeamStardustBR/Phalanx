@@ -140,7 +140,8 @@ impl App {
                     .align(egui::Align2::LEFT_CENTER)
                     .min_size(vec2(0.0, 40.0))
                     .desired_width(w - 28.0);
-                if child.add_enabled(!matches!(phase, Phase::Working | Phase::Playing), edit).changed() {
+                // grava ao sair do campo (Enter ou clique fora), não a cada tecla
+                if child.add_enabled(!matches!(phase, Phase::Working | Phase::Playing), edit).lost_focus() {
                     save_config(&self.cfg);
                 }
             }

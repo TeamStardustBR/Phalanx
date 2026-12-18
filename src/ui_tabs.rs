@@ -28,25 +28,23 @@ pub(crate) fn can_add_mods(slug: &str) -> bool {
     slug != library::DEFAULT_SLUG
 }
 
-/// Uma linha da lista de mods (do pack ou adicionada pelo jogador).
+/// Uma linha da lista de mods (do pack ou adicionada pelo jogador). Só empresta os textos: a lista
+/// é remontada a cada quadro e copiar as strings de centenas de mods era caro.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct RowView {
-    pub(crate) title: String,
-    pub(crate) version: String,
-    pub(crate) file: String,
-    pub(crate) icon_url: Option<String>,
+pub(crate) struct RowView<'a> {
+    pub(crate) title: &'a str,
+    pub(crate) version: &'a str,
+    pub(crate) file: &'a str,
+    pub(crate) icon_url: Option<&'a str>,
     /// `Some(project_id)` se foi adicionada pelo jogador (tem botão Remover).
-    pub(crate) extra_id: Option<String>,
+    pub(crate) extra_id: Option<&'a str>,
 }
 
 /// Extras primeiro (marcados), depois os mods do pack.
-pub(crate) fn merge_rows(pack: &[ModRow], extras: &[ExtraMod]) -> Vec<RowView> {
-    let mut out: Vec<RowView> = extras
-        .iter()
-        .map(|m| RowView { title: m.title.clone(), version: m.version.clone(), file: m.file.clone(), icon_url: m.icon_url.clone(), extra_id: Some(m.project_id.clone()) })
-        .collect();
-    out.extend(pack.iter().map(|r| RowView { title: r.title.clone(), version: r.version.clone(), file: r.file.clone(), icon_url: r.icon_url.clone(), extra_id: None }));
-    out
+pub(crate) fn merge_rows<'a>(pack: &'a [ModRow], extras: &'a [ExtraMod]) -> Vec<RowView<'a>> {
+    let extra = extras.iter().map(|m| RowView { title: &m.title, version: &m.version, file: &m.file, icon_url: m.icon_url.as_deref(), extra_id: Some(&m.project_id) });
+    let packed = pack.iter().map(|r| RowView { title: &r.title, version: &r.version, file: &r.file, icon_url: r.icon_url.as_deref(), extra_id: None });
+    extra.chain(packed).collect()
 }
 
 pub(crate) const TAB_LABELS: [&str; 4] = ["Conteúdo", "Arquivos", "Mundos", "Logs"];
@@ -75,6 +73,8 @@ pub(crate) struct TabsState {
     mod_result: Arc<Mutex<Option<(String, String, Result<Vec<ExtraMod>, String>)>>>,
     worlds: HashMap<String, Vec<instfs::World>>,
     worlds_loaded_at: f64,
+    worlds_loading: bool,
+    worlds_incoming: Arc<Mutex<Vec<(String, Vec<instfs::World>)>>>,
     /// (modpack, mundo, data) → tamanho, calculado em segundo plano.
     sizes: HashMap<(String, String, Option<u64>), u64>,
     sizes_asked: std::collections::HashSet<(String, String, Option<u64>)>,
@@ -129,15 +129,26 @@ impl App {
             self.tabs.sizes.insert(k, v);
         }
         let done = self.tabs.world_result.lock().unwrap().take();
+        for (k, v) in std::mem::take(&mut *self.tabs.worlds_incoming.lock().unwrap()) {
+            self.tabs.worlds.insert(k, v);
+            self.tabs.worlds_loading = false;
+        }
         let mut reload = !self.tabs.worlds.contains_key(slug) || now - self.tabs.worlds_loaded_at > 3.0;
         if let Some(r) = done {
             self.tabs.world_busy = false;
             self.tabs.world_error = r.err();
             reload = true;
         }
-        if reload {
-            self.tabs.worlds.insert(slug.to_string(), instfs::list_worlds_in(&base, slug));
+        // a pasta de mundos é lida numa thread: num HDD lento não trava a janela
+        if reload && !self.tabs.worlds_loading {
+            self.tabs.worlds_loading = true;
             self.tabs.worlds_loaded_at = now;
+            let (b, s, out, c) = (base.clone(), slug.to_string(), self.tabs.worlds_incoming.clone(), ctx.clone());
+            std::thread::spawn(move || {
+                let list = instfs::list_worlds_in(&b, &s);
+                out.lock().unwrap().push((s, list));
+                c.request_repaint();
+            });
         }
         let worlds = self.tabs.worlds.get(slug).cloned().unwrap_or_default();
         // tamanhos: um pedido por (mundo, data), numa thread
@@ -286,7 +297,8 @@ impl App {
         if let Some(e) = self.tabs.mod_search.error.clone() {
             ui.colored_label(Color32::from_rgb(240, 130, 130), e);
         }
-        let hits = self.tabs.mod_search.results.as_ref().map(|p| p.hits.clone());
+        let page = self.tabs.mod_search.results.clone();
+        let hits = page.as_deref().map(|p| &p.hits);
         let total = self.tabs.mod_search.results.as_ref().map_or(0, |p| p.total);
         let (limit, offset) = (self.tabs.mod_search.query.limit, self.tabs.mod_search.query.offset);
         match hits {
@@ -307,7 +319,7 @@ impl App {
                 }
                 let busy = matches!(*self.phase.lock().unwrap(), Phase::Working | Phase::Playing) || self.tabs.mod_installing.is_some();
                 let installed: Vec<String> = self.tabs.extras.get(slug).map(|v| v.iter().map(|m| m.slug.clone()).collect()).unwrap_or_default();
-                for h in &hits {
+                for h in hits.iter() {
                     self.mod_hit_row(ui, &bd, slug, mc, h, installed.contains(&h.slug), busy);
                     ui.add_space(6.0);
                 }
@@ -607,9 +619,9 @@ mod tests {
         }];
         let rows = merge_rows(&pack, &extras);
         assert_eq!(rows.len(), 2);
-        assert_eq!((rows[0].title.as_str(), rows[0].extra_id.as_deref()), ("Lithium", Some("AAA")));
-        assert_eq!((rows[1].title.as_str(), rows[1].extra_id.as_deref()), ("Fabric API", None));
-        assert_eq!(rows[0].icon_url.as_deref(), Some("https://cdn.modrinth.com/x.webp"));
+        assert_eq!((rows[0].title, rows[0].extra_id), ("Lithium", Some("AAA")));
+        assert_eq!((rows[1].title, rows[1].extra_id), ("Fabric API", None));
+        assert_eq!(rows[0].icon_url, Some("https://cdn.modrinth.com/x.webp"));
         assert_eq!(merge_rows(&pack, &[]).len(), 1);
         assert_eq!(merge_rows(&[], &extras).len(), 1);
     }
