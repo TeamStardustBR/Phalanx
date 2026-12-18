@@ -650,27 +650,6 @@ pub fn play_button(ui: &mut egui::Ui, bd: &Backdrop, text: &str, size: Vec2, fon
     if enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp }
 }
 
-/// Linha com o texto à esquerda e a caixa de marcar à direita; a linha toda é clicável.
-pub fn check_row(ui: &mut egui::Ui, accent: Color32, value: &mut bool, text: &str) -> egui::Response {
-    let (rect, mut resp) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), egui::Sense::click());
-    if resp.clicked() {
-        *value = !*value;
-        resp.mark_changed();
-    }
-    let on = *value;
-    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, text));
-    let b = Rect::from_center_size(pos2(rect.right() - 12.0, rect.center().y), vec2(24.0, 24.0));
-    let p = ui.painter();
-    let fill = if on { accent } else if resp.hovered() { Color32::from_gray(72) } else { Color32::from_gray(59) };
-    p.rect(b, 4, fill, Stroke::new(1.0, if on { accent } else { Color32::from_gray(133) }), egui::StrokeKind::Inside);
-    if on {
-        let c = b.center();
-        p.add(Shape::line(vec![c + vec2(-6.0, 0.0), c + vec2(-2.0, 4.5), c + vec2(6.5, -4.5)], Stroke::new(2.2, Color32::WHITE)));
-    }
-    p.text(rect.left_center(), egui::Align2::LEFT_CENTER, text, egui::FontId::proportional(14.0), Color32::WHITE);
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-}
-
 /// Cápsula plana (sem desfoque) com borda iluminada: a seleção da barra lateral e o
 /// destaque ao passar o ponteiro, que ficam DENTRO da folha de vidro (sem empilhar vidro).
 pub fn pill(rect: Rect, radius: f32, fill: Color32, rim_strength: f32) -> Vec<Shape> {
@@ -713,7 +692,7 @@ fn slider_value(x: f32, left: f32, right: f32, lo: f32, hi: f32, step: Option<f3
 }
 
 /// Slider do design: trilho fino, parte percorrida e botão redondo na cor de destaque.
-pub fn slider(ui: &mut egui::Ui, accent: Color32, value: &mut f32, lo: f32, hi: f32, step: Option<f32>) -> egui::Response {
+pub fn slider(ui: &mut egui::Ui, bd: &Backdrop, accent: Color32, value: &mut f32, lo: f32, hi: f32, step: Option<f32>) -> egui::Response {
     let (rect, mut resp) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), egui::Sense::click_and_drag());
     let (left, right) = (rect.left() + 8.0, rect.right() - 8.0);
     if resp.dragged() || resp.is_pointer_button_down_on() {
@@ -731,7 +710,17 @@ pub fn slider(ui: &mut egui::Ui, accent: Color32, value: &mut f32, lo: f32, hi: 
     let rail = Rect::from_center_size(rect.center(), vec2(rect.width(), 6.0));
     p.rect_filled(rail, 3, Color32::from_gray(59));
     p.rect_filled(rail.with_max_x(c.x), 3, accent);
-    p.circle_filled(c, if resp.hovered() || resp.dragged() { 9.0 } else { 8.0 }, accent);
+    // balão com peso: o botão fica um pouco para trás do ponteiro e se inclina (e alonga) com a velocidade
+    let lag = ui.ctx().animate_value_with_time(resp.id.with("lag"), c.x, bd.t(0.12));
+    let tilt = ((c.x - lag) * 0.05).clamp(-0.6, 0.6);
+    let r = if resp.hovered() || resp.dragged() { 9.0 } else { 8.0 };
+    let ry = r + 6.0 * tilt.abs();
+    let pts = (0..24).map(|i| {
+        let a = i as f32 / 24.0 * std::f32::consts::TAU;
+        let (x, y) = (r * a.cos(), ry * a.sin());
+        c + vec2(x * tilt.cos() - y * tilt.sin(), x * tilt.sin() + y * tilt.cos())
+    });
+    p.add(Shape::convex_polygon(pts.collect(), accent, Stroke::NONE));
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -751,23 +740,77 @@ pub fn toggle(ui: &mut egui::Ui, bd: &Backdrop, accent: Color32, value: &mut boo
     }
     let ctx = ui.ctx().clone();
     let down = resp.is_pointer_button_down_on();
-    let on = ctx.animate_bool_with_time(resp.id.with("on"), *value, bd.t(0.20));
+    let on = ctx.animate_bool_with_time(resp.id.with("on"), *value, bd.t(0.30));
     let hov = ctx.animate_bool_with_time(resp.id.with("hov"), resp.hovered(), bd.t(0.15));
     let act = ctx.animate_bool_with_time(resp.id.with("act"), down, bd.t(0.12));
 
-    let track = Rect::from_min_size(pos2(rect.left(), rect.center().y - 15.0), vec2(52.0, 30.0));
+    let track = Rect::from_min_size(pos2(rect.right() - 52.0, rect.center().y - 15.0), vec2(52.0, 30.0));
     let p = ui.painter();
     let off = Color32::from_black_alpha(120);
     p.add(Shape::Vec(pill(track, 15.0, off.lerp_to_gamma(accent, on), 0.45)));
-    knob(p, bd, pos2(toggle_x(track, 28.0, on), track.center().y), vec2(28.0, 24.0), act, hov, resp.hover_pos());
+    // elástico: a bolinha estica no meio do caminho e volta redonda nas pontas
+    let stretch = 16.0 * (std::f32::consts::PI * on).sin();
+    knob(p, bd, pos2(toggle_x(track, 28.0, on), track.center().y), vec2(28.0 + stretch, 24.0), act, hov, resp.hover_pos());
     p.text(
-        pos2(track.right() + 14.0, rect.center().y),
+        rect.left_center(),
         egui::Align2::LEFT_CENTER,
         text,
         egui::FontId::proportional(15.0),
         Color32::WHITE,
     );
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+// ---------- animação de abertura ----------
+
+/// Posição (0..1) do brilho da abertura para o tempo `t` em segundos; `None` quando já acabou.
+pub fn reveal_progress(t: f32, dur: f32) -> Option<f32> {
+    if dur <= 0.0 || t >= dur {
+        return None;
+    }
+    let x = (t / dur).clamp(0.0, 1.0);
+    Some(x * x * (3.0 - 2.0 * x)) // suaviza o começo e o fim
+}
+
+/// Véu do carregamento: a interface aparece apagada por baixo, ainda "sem vida".
+const VEIL: Color32 = Color32::from_rgba_premultiplied(7, 9, 16, 224);
+
+/// Faixa de brilho dourado inclinada, com a borda esquerda em `x0` (intensidade `k` 0..1).
+fn shine(rect: Rect, x0: f32, band: f32, skew: f32, k: f32) -> Shape {
+    let gold = |a: f32| Color32::from_rgba_unmultiplied(255, 196, 64, (a * k) as u8);
+    let mut mesh = egui::Mesh::default();
+    for (f, a) in [(0.0, 0.0), (0.5, 150.0), (1.0, 0.0)] {
+        let x = x0 + band * f;
+        mesh.colored_vertex(pos2(x + skew, rect.top()), gold(a));
+        mesh.colored_vertex(pos2(x, rect.bottom()), gold(a));
+    }
+    for i in 0..4 {
+        mesh.add_triangle(i, i + 1, i + 2);
+    }
+    Shape::mesh(mesh)
+}
+
+const BAND: f32 = 260.0;
+const SKEW: f32 = 140.0;
+
+/// Carregando: a interface fica sob o véu, que só "respira" de leve (`p` 0..1 é a fase).
+/// O brilho dourado passa uma única vez, na revelação.
+pub fn loading(rect: Rect, p: f32) -> Vec<Shape> {
+    let breath = 1.0 - 0.07 * (p * std::f32::consts::PI).sin(); // começa e termina em 1, igual à revelação
+    vec![Shape::rect_filled(rect, 0, VEIL.gamma_multiply(breath))]
+}
+
+/// Revelando: o brilho (`p` 0..1) varre a janela; à frente dele ainda é véu, atrás dele o
+/// conteúdo já está aceso. Continua de `loading`, sem salto.
+pub fn reveal(rect: Rect, p: f32) -> Vec<Shape> {
+    let x0 = rect.left() - BAND - SKEW + (rect.width() + BAND + SKEW) * p;
+    let mid = x0 + BAND / 2.0;
+    let cover = Shape::convex_polygon(
+        vec![pos2(mid + SKEW, rect.top()), pos2(rect.right() + SKEW, rect.top()), pos2(rect.right() + SKEW, rect.bottom()), pos2(mid, rect.bottom())],
+        VEIL,
+        Stroke::NONE,
+    );
+    vec![cover, shine(rect, x0, BAND, SKEW, 1.0)]
 }
 
 // ---------- barra de abas de vidro ----------
@@ -837,6 +880,27 @@ pub fn tabs(ui: &mut egui::Ui, bd: &Backdrop, accent: Color32, labels: &[&str], 
     resp
 }
 
+/// Bordas (topo, base) animadas de uma cápsula que desliza na vertical: a borda da frente sai
+/// primeiro e a de trás corre atrás. `id` identifica a cápsula; `origin` é o topo do contêiner.
+pub fn slide_edges(ctx: &egui::Context, bd: &Backdrop, id: egui::Id, origin: f32, top: f32, bottom: f32) -> (f32, f32) {
+    // tudo relativo à `origin` (topo do contêiner): se o contêiner se mexer (página subindo, janela
+    // mudando de tamanho), a cápsula vai junto, sem reiniciar a animação nem trocar o sentido
+    let (top, bottom) = (top - origin, bottom - origin);
+    let dir_id = id.with("dir");
+    // guarda o alvo anterior desde o primeiro quadro; senão a primeira troca sempre contaria como "descendo"
+    let (prev, mut down) = ctx.data_mut(|d| d.get_temp::<(f32, bool)>(dir_id)).unwrap_or((top, true));
+    if top != prev {
+        down = top > prev;
+    }
+    ctx.data_mut(|d| d.insert_temp(dir_id, (top, down)));
+    let (lead, trail) = (bd.t(0.16), bd.t(0.38));
+    let (t_top, t_bot) = if down { (trail, lead) } else { (lead, trail) };
+    let top = ctx.animate_value_with_time(id.with("top"), top, t_top);
+    let bot = ctx.animate_value_with_time(id.with("bot"), bottom, t_bot);
+    // as bordas têm tempos diferentes: se a janela mudar de tamanho no meio, não deixa a base passar do topo
+    (origin + top, origin + bot.max(top + 2.0))
+}
+
 /// Abas em coluna: uma folha de vidro com a seleção numa cápsula que desliza de um item para o outro.
 pub fn side_tabs(ui: &mut egui::Ui, bd: &Backdrop, accent: Color32, width: f32, labels: &[&str], selected: &mut usize) {
     let (inset, h, gap) = (8.0, 46.0, 4.0);
@@ -857,8 +921,9 @@ pub fn side_tabs(ui: &mut egui::Ui, bd: &Backdrop, accent: Color32, width: f32, 
     }
     let sel = (*selected).min(labels.len() - 1);
     // anima o deslocamento dentro da folha, para não "voar" quando a página entra subindo
-    let dy = ctx.animate_value_with_time(resp.id.with("sel"), sel as f32 * (h + gap), bd.t(0.28));
-    let cap = item(0).translate(vec2(0.0, dy));
+    let target = item(sel);
+    let (top, bot) = slide_edges(&ctx, bd, resp.id.with("sel"), rect.top(), target.top(), target.bottom());
+    let cap = Rect::from_min_max(pos2(target.left(), top), pos2(target.right(), bot));
     ui.painter().add(glow(cap, 20.0, accent));
     ui.painter().add(Shape::Vec(pill(cap, 20.0, accent, 0.0)));
     for (i, label) in labels.iter().enumerate() {
@@ -885,6 +950,15 @@ mod tests {
         // contínuo, sem passo
         let v = slider_value(250.0, 100.0, 400.0, 0.0, 1.0, None);
         assert!((v - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn reveal_progress_runs_from_zero_to_one_then_ends() {
+        use super::reveal_progress;
+        assert_eq!(reveal_progress(0.0, 1.0), Some(0.0));
+        assert!((reveal_progress(0.5, 1.0).unwrap() - 0.5).abs() < 1e-6);
+        assert_eq!(reveal_progress(1.0, 1.0), None);
+        assert_eq!(reveal_progress(0.1, 0.0), None); // reduzir movimento: sem animação
     }
 
     #[test]

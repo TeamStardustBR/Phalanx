@@ -517,13 +517,9 @@ impl App {
         let sel = items.iter().position(|(p, ..)| *p == self.page).unwrap_or(1);
         // cápsula de seleção: raio concêntrico com a folha (28) menos a margem (8) = 20
         let target = items[sel].2;
-        let y = ctx.animate_value_with_time(ui.scope_id().with("nav-sel"), target.top(), bd.t(0.30));
-        let h = ctx.animate_value_with_time(ui.scope_id().with("nav-sel-h"), target.height(), bd.t(0.30));
-        let stretch = ((target.top() - y).abs() * 0.4).min(16.0);
-        let cap = egui::Rect::from_min_max(
-            egui::pos2(target.left(), y - stretch * 0.5),
-            egui::pos2(target.right(), y + h + stretch * 0.5),
-        );
+        // a frente da cápsula sai primeiro e a traseira corre atrás: cada borda anima em tempo próprio
+        let (top, bot) = glass::slide_edges(&ctx, &bd, ui.scope_id().with("nav-sel"), area.top(), target.top(), target.bottom());
+        let cap = egui::Rect::from_min_max(egui::pos2(target.left(), top), egui::pos2(target.right(), bot));
         ui.painter().add(egui::Shape::Vec(glass::pill(cap, 20.0, accent.gamma_multiply(0.55), 1.0)));
 
         for (i, (page, label, rect)) in items.iter().enumerate() {
@@ -641,7 +637,7 @@ impl App {
                         });
                     });
                     let mut gb = self.cfg.memory_gb as f32;
-                    if glass::slider(ui, accent, &mut gb, 1.0, 16.0, Some(1.0)).changed() {
+                    if glass::slider(ui, &bd, accent, &mut gb, 1.0, 16.0, Some(1.0)).changed() {
                         self.cfg.memory_gb = gb.round() as u32;
                     }
                     ui.add_space(12.0);
@@ -678,10 +674,10 @@ impl App {
                 1 => {
                     ui.spacing_mut().item_spacing.y = 6.0;
                     ui.label(medium("Brilho do vidro"));
-                    glass::slider(ui, accent, &mut self.cfg.transparency, 0.0, 1.0, None);
+                    glass::slider(ui, &bd, accent, &mut self.cfg.transparency, 0.0, 1.0, None);
                     ui.add_space(14.0);
                     ui.label(medium("Distorção do vidro (refração nas bordas)"));
-                    glass::slider(ui, accent, &mut self.cfg.distortion, 0.0, 1.0, None);
+                    glass::slider(ui, &bd, accent, &mut self.cfg.distortion, 0.0, 1.0, None);
                     ui.add_space(14.0);
                     ui.horizontal(|ui| {
                         ui.set_min_height(44.0);
@@ -694,9 +690,9 @@ impl App {
                         });
                     });
                     ui.add_space(14.0);
-                    glass::check_row(ui, accent, &mut self.cfg.reduce_transparency, "Reduzir transparência (superfícies opacas)");
+                    glass::toggle(ui, bd, accent, &mut self.cfg.reduce_transparency, "Reduzir transparência (superfícies opacas)");
                     ui.add_space(14.0);
-                    glass::check_row(ui, accent, &mut self.cfg.reduce_motion, "Reduzir movimento (sem animações)");
+                    glass::toggle(ui, bd, accent, &mut self.cfg.reduce_motion, "Reduzir movimento (sem animações)");
                 }
                 _ => {
                     ui.label(medium("Renderizador do launcher (vale na próxima abertura)"));
@@ -732,7 +728,7 @@ impl App {
                     ui.spacing_mut().item_spacing.y = 6.0;
                     ui.label(RichText::new(format!("Phalanx {}", update::VERSION)).font(glass::font("semibold", 14.0)).color(Color32::WHITE));
                     let mut pre = self.cfg.prereleases.unwrap_or(false);
-                    if glass::check_row(ui, accent, &mut pre, "Receber pré-releases (vale na próxima abertura)").changed() {
+                    if glass::toggle(ui, bd, accent, &mut pre, "Receber pré-releases (vale na próxima abertura)").changed() {
                         self.cfg.prereleases = Some(pre);
                     }
                     if let Some(m) = update::status().message() {
@@ -785,6 +781,21 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        // segundos desde o PRIMEIRO quadro (o relógio do egui já corre durante a inicialização,
+        // e com uma abertura lenta a animação de entrada passaria sem ser vista)
+        let open_id = ui.scope_id().with("opened-at");
+        let clock = ui.input(|i| i.time); // lido antes: dentro de data_mut o egui trava (deadlock)
+        let opened = ctx.data_mut(|d| *d.get_temp_mut_or_insert_with(open_id, || clock));
+        // clicar ou trocar de página durante a abertura encerra a abertura na hora (senão o véu
+        // cobriria e esconderia as animações da tela nova)
+        let skip_id = open_id.with("skip");
+        let interacted = ui.input(|i| i.pointer.any_pressed()) || self.shown.1 > opened + 0.05;
+        let skipped = ctx.data_mut(|d| {
+            let s = d.get_temp_mut_or_insert_with(skip_id, || false);
+            *s |= interacted;
+            *s
+        });
+        let since_open = if skipped { f32::MAX } else { (clock - opened) as f32 };
 
         // listas de mods que chegaram (ou falharam)
         for (slug, res) in std::mem::take(&mut *self.incoming_rows.lock().unwrap()) {
@@ -943,7 +954,32 @@ impl eframe::App for App {
                     ui.multiply_opacity(ease);
                     self.page_content(ui, &bd);
                 });
+                // troca de menu: o mesmo brilho da abertura revela só a área de conteúdo
+                // (durante a abertura, ela já cobre a janela toda)
+                let since = (now - self.shown.1) as f32;
+                if since_open > bd.t(0.7) + bd.t(0.55) {
+                    if let Some(p) = glass::reveal_progress(since, bd.t(0.3)) {
+                        let full = ui.max_rect().expand(20.0); // inclui a margem do painel
+                        let layer = egui::LayerId::new(egui::Order::Foreground, ui.scope_id().with("page-reveal"));
+                        ui.ctx().layer_painter(layer).with_clip_rect(full).extend(glass::reveal(full, p));
+                        ui.ctx().request_repaint();
+                    }
+                }
             });
+
+        // abertura: a interface nasce sob um véu que respira (carregando) e depois um
+        // brilho dourado varre a janela e acende o conteúdo (revela)
+        let (load, dur) = (bd.t(0.7), bd.t(0.55));
+        let full = ui.ctx().content_rect();
+        let layer = egui::LayerId::new(egui::Order::Foreground, ui.scope_id().with("reveal"));
+        if since_open < load {
+            let phase = since_open / load.max(0.01); // uma respiração durante a carga
+            ui.ctx().layer_painter(layer).extend(glass::loading(full, phase));
+            ui.ctx().request_repaint();
+        } else if let Some(p) = glass::reveal_progress(since_open - load, dur) {
+            ui.ctx().layer_painter(layer).extend(glass::reveal(full, p));
+            ui.ctx().request_repaint();
+        }
     }
 }
 
