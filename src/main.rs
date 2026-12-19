@@ -258,6 +258,9 @@ struct App {
     /// Página de detalhes: menu ··· aberto?, confirmação de remoção, erro, aba e contagem de mods em cache.
     detail_menu: bool,
     confirm_remove: bool,
+    /// resultado de "Remover", que roda numa thread (apagar a instância pode demorar)
+    remove_result: Arc<Mutex<Option<Result<(), String>>>>,
+    remove_busy: bool,
     detail_error: Option<String>,
     detail_tab: usize,
     detail_cache: Option<(String, Option<usize>)>,
@@ -380,6 +383,8 @@ impl App {
             detail_menu: std::env::var("PHALANX_DETAIL_MENU").is_ok(),
             confirm_remove: std::env::var("PHALANX_DETAIL_CONFIRM").is_ok(),
             detail_error: None,
+            remove_result: Arc::new(Mutex::new(None)),
+            remove_busy: false,
             detail_tab: std::env::var("PHALANX_DETAIL_TAB").ok().and_then(|v| v.parse().ok()).unwrap_or(0).min(3),
             accounts,
             profile: Default::default(),
@@ -437,7 +442,8 @@ impl App {
         let (cfg, phase, ctx) = (self.cfg.clone(), self.phase.clone(), ctx.clone());
         let (slug, library) = (slug.to_string(), self.library.clone());
         std::thread::spawn(move || {
-            let result = (|| -> Result<()> {
+            // um pânico aqui deixaria a fase em "Trabalhando" para sempre (e o botão Jogar travado)
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<()> {
                 let rt = tokio::runtime::Runtime::new()?;
                 let l = rt.block_on(launcher::prepare(&launcher::PrepareOpts {
                     slug: &slug,
@@ -469,7 +475,8 @@ impl App {
                     bail!(game_exit_error(&status.to_string(), &log));
                 }
                 Ok(())
-            })();
+            }))
+            .unwrap_or_else(|_| Err(anyhow::anyhow!("erro interno ao preparar ou abrir o jogo")));
             *phase.lock().unwrap() = match result {
                 Ok(()) => Phase::Idle,
                 Err(e) => Phase::Error(format!("{e:#}")),
@@ -517,13 +524,9 @@ impl App {
         let sel = items.iter().position(|(p, ..)| *p == self.page).unwrap_or(1);
         // cápsula de seleção: raio concêntrico com a folha (28) menos a margem (8) = 20
         let target = items[sel].2;
-        let y = ctx.animate_value_with_time(ui.scope_id().with("nav-sel"), target.top(), bd.t(0.30));
-        let h = ctx.animate_value_with_time(ui.scope_id().with("nav-sel-h"), target.height(), bd.t(0.30));
-        let stretch = ((target.top() - y).abs() * 0.4).min(16.0);
-        let cap = egui::Rect::from_min_max(
-            egui::pos2(target.left(), y - stretch * 0.5),
-            egui::pos2(target.right(), y + h + stretch * 0.5),
-        );
+        // a frente da cápsula sai primeiro e a traseira corre atrás: cada borda anima em tempo próprio
+        let (top, bot) = glass::slide_edges(&ctx, &bd, ui.scope_id().with("nav-sel"), area.top(), target.top(), target.bottom());
+        let cap = egui::Rect::from_min_max(egui::pos2(target.left(), top), egui::pos2(target.right(), bot));
         ui.painter().add(egui::Shape::Vec(glass::pill(cap, 20.0, accent.gamma_multiply(0.55), 1.0)));
 
         for (i, (page, label, rect)) in items.iter().enumerate() {
@@ -641,7 +644,7 @@ impl App {
                         });
                     });
                     let mut gb = self.cfg.memory_gb as f32;
-                    if glass::slider(ui, accent, &mut gb, 1.0, 16.0, Some(1.0)).changed() {
+                    if glass::slider(ui, &bd, accent, &mut gb, 1.0, 16.0, Some(1.0)).changed() {
                         self.cfg.memory_gb = gb.round() as u32;
                     }
                     ui.add_space(12.0);
@@ -678,10 +681,10 @@ impl App {
                 1 => {
                     ui.spacing_mut().item_spacing.y = 6.0;
                     ui.label(medium("Brilho do vidro"));
-                    glass::slider(ui, accent, &mut self.cfg.transparency, 0.0, 1.0, None);
+                    glass::slider(ui, &bd, accent, &mut self.cfg.transparency, 0.0, 1.0, None);
                     ui.add_space(14.0);
                     ui.label(medium("Distorção do vidro (refração nas bordas)"));
-                    glass::slider(ui, accent, &mut self.cfg.distortion, 0.0, 1.0, None);
+                    glass::slider(ui, &bd, accent, &mut self.cfg.distortion, 0.0, 1.0, None);
                     ui.add_space(14.0);
                     ui.horizontal(|ui| {
                         ui.set_min_height(44.0);
@@ -694,9 +697,9 @@ impl App {
                         });
                     });
                     ui.add_space(14.0);
-                    glass::check_row(ui, accent, &mut self.cfg.reduce_transparency, "Reduzir transparência (superfícies opacas)");
+                    glass::toggle(ui, bd, accent, &mut self.cfg.reduce_transparency, "Reduzir transparência (superfícies opacas)");
                     ui.add_space(14.0);
-                    glass::check_row(ui, accent, &mut self.cfg.reduce_motion, "Reduzir movimento (sem animações)");
+                    glass::toggle(ui, bd, accent, &mut self.cfg.reduce_motion, "Reduzir movimento (sem animações)");
                 }
                 _ => {
                     ui.label(medium("Renderizador do launcher (vale na próxima abertura)"));
@@ -732,7 +735,7 @@ impl App {
                     ui.spacing_mut().item_spacing.y = 6.0;
                     ui.label(RichText::new(format!("Phalanx {}", update::VERSION)).font(glass::font("semibold", 14.0)).color(Color32::WHITE));
                     let mut pre = self.cfg.prereleases.unwrap_or(false);
-                    if glass::check_row(ui, accent, &mut pre, "Receber pré-releases (vale na próxima abertura)").changed() {
+                    if glass::toggle(ui, bd, accent, &mut pre, "Receber pré-releases (vale na próxima abertura)").changed() {
                         self.cfg.prereleases = Some(pre);
                     }
                     if let Some(m) = update::status().message() {
@@ -754,6 +757,32 @@ impl App {
 impl eframe::App for App {
     /// Gancho de teste: PHALANX_HOVER="x,y" move o ponteiro; com PHALANX_PRESS=1 também clica (sem soltar).
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+        // PHALANX_CLICKS="x,y@t;x,y@t": clica em cada ponto a partir do tempo t (s); solta 0,12 s depois
+        if let Ok(list) = std::env::var("PHALANX_CLICKS") {
+            static STEP: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let now = raw.time.unwrap_or(0.0);
+            let step = STEP.load(std::sync::atomic::Ordering::Relaxed);
+            let clicks: Vec<(egui::Pos2, f64)> = list
+                .split(';')
+                .filter_map(|c| {
+                    let (xy, t) = c.split_once('@')?;
+                    let (x, y) = xy.split_once(',')?;
+                    Some((egui::pos2(x.trim().parse().ok()?, y.trim().parse().ok()?), t.trim().parse().ok()?))
+                })
+                .collect();
+            if let Some(&(pos, t)) = clicks.get(step / 2) {
+                let pressing = step % 2 == 0;
+                let due = if pressing { t } else { t + 0.12 };
+                if now >= due {
+                    raw.events.push(egui::Event::PointerMoved(pos));
+                    raw.events.push(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: pressing, modifiers: Default::default() });
+                    STEP.store(step + 1, std::sync::atomic::Ordering::Relaxed);
+                } else if step > 0 || now + 0.5 > t {
+                    raw.events.push(egui::Event::PointerMoved(pos));
+                }
+            }
+            return;
+        }
         let Ok(v) = std::env::var("PHALANX_HOVER") else { return };
         let click = std::env::var("PHALANX_CLICK").is_ok();
         let Some((x, y)) = v.split_once(',').and_then(|(a, b)| Some((a.trim().parse::<f32>().ok()?, b.trim().parse::<f32>().ok()?)))
@@ -785,6 +814,21 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        // segundos desde o PRIMEIRO quadro (o relógio do egui já corre durante a inicialização,
+        // e com uma abertura lenta a animação de entrada passaria sem ser vista)
+        let open_id = ui.scope_id().with("opened-at");
+        let clock = ui.input(|i| i.time); // lido antes: dentro de data_mut o egui trava (deadlock)
+        let opened = ctx.data_mut(|d| *d.get_temp_mut_or_insert_with(open_id, || clock));
+        // clicar ou trocar de página durante a abertura encerra a abertura na hora (senão o véu
+        // cobriria e esconderia as animações da tela nova)
+        let skip_id = open_id.with("skip");
+        let interacted = ui.input(|i| i.pointer.any_pressed()) || self.shown.1 > opened + 0.05;
+        let skipped = ctx.data_mut(|d| {
+            let s = d.get_temp_mut_or_insert_with(skip_id, || false);
+            *s |= interacted;
+            *s
+        });
+        let since_open = if skipped { f32::MAX } else { (clock - opened) as f32 };
 
         // listas de mods que chegaram (ou falharam)
         for (slug, res) in std::mem::take(&mut *self.incoming_rows.lock().unwrap()) {
@@ -932,6 +976,17 @@ impl eframe::App for App {
                 if self.shown.0 != self.page {
                     self.shown = (self.page.clone(), now);
                 }
+                // o 1º quadro de uma tela nova pode travar (fontes, layout); se o relógio pulou, a animação
+                // não pode "gastar" o pulo — senão a transição acaba antes de ser vista
+                let last_id = ui.scope_id().with("last-frame-time");
+                let last = ui.ctx().data_mut(|d| d.get_temp::<f64>(last_id));
+                ui.ctx().data_mut(|d| d.insert_temp(last_id, now));
+                if let Some(gap) = last.map(|l| now - l).filter(|g| *g > 0.05) {
+                    // só depois do quadro que trocou a página (nele o intervalo é a ociosidade, não um travamento)
+                    if self.shown.1 < now && now - self.shown.1 < 1.0 {
+                        self.shown.1 += gap - 0.05;
+                    }
+                }
                 let dur = bd.t(0.22) as f64;
                 let t = if dur > 0.0 { ((now - self.shown.1) / dur).clamp(0.0, 1.0) as f32 } else { 1.0 };
                 if t < 1.0 {
@@ -943,7 +998,32 @@ impl eframe::App for App {
                     ui.multiply_opacity(ease);
                     self.page_content(ui, &bd);
                 });
+                // troca de menu: o mesmo brilho da abertura revela só a área de conteúdo
+                // (durante a abertura, ela já cobre a janela toda)
+                let since = (now - self.shown.1) as f32;
+                if since_open > bd.t(0.7) + bd.t(0.55) {
+                    if let Some(p) = glass::reveal_progress(since, bd.t(0.3)) {
+                        let full = ui.max_rect().expand(20.0); // inclui a margem do painel
+                        let layer = egui::LayerId::new(egui::Order::Foreground, ui.scope_id().with("page-reveal"));
+                        ui.ctx().layer_painter(layer).with_clip_rect(full).extend(glass::reveal(full, p));
+                        ui.ctx().request_repaint();
+                    }
+                }
             });
+
+        // abertura: a interface nasce sob um véu que respira (carregando) e depois um
+        // brilho dourado varre a janela e acende o conteúdo (revela)
+        let (load, dur) = (bd.t(0.7), bd.t(0.55));
+        let full = ui.ctx().content_rect();
+        let layer = egui::LayerId::new(egui::Order::Foreground, ui.scope_id().with("reveal"));
+        if since_open < load {
+            let phase = since_open / load.max(0.01); // uma respiração durante a carga
+            ui.ctx().layer_painter(layer).extend(glass::loading(full, phase));
+            ui.ctx().request_repaint();
+        } else if let Some(p) = glass::reveal_progress(since_open - load, dur) {
+            ui.ctx().layer_painter(layer).extend(glass::reveal(full, p));
+            ui.ctx().request_repaint();
+        }
     }
 }
 

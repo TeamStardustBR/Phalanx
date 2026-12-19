@@ -60,20 +60,23 @@ fn default_entry() -> Entry {
 
 pub struct Library {
     entries: Vec<Entry>,
+    /// o arquivo existe mas não foi lido (permissão, arquivo travado): não grava por cima dele
+    unreadable: bool,
 }
 
 impl Library {
     fn only_default() -> Library {
-        Library { entries: vec![default_entry()] }
+        Library { entries: vec![default_entry()], unreadable: false }
     }
 
-    /// Lê a biblioteca. Nunca falha: arquivo ausente, ilegível ou de versão desconhecida vira só o
-    /// Stardust (e o original ilegível é copiado para `<arquivo>.bak`).
+    /// Lê a biblioteca. Nunca falha: arquivo ausente ou de versão desconhecida vira só o Stardust (e o
+    /// original é copiado para `<arquivo>.bak`). Se o arquivo existe mas não pôde ser lido, a
+    /// biblioteca fica protegida contra gravação.
     pub fn load(path: &Path) -> Library {
         let bytes = match std::fs::read(path) {
             Ok(b) => b,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Library::only_default(),
-            Err(_) => Vec::new(), // ilegível: cai no caminho do backup abaixo (nada a copiar)
+            Err(_) => return Library { unreadable: true, ..Library::only_default() },
         };
         let parsed: Option<FileFormat> = serde_json::from_slice(&bytes).ok().filter(|f: &FileFormat| f.version == FORMAT_VERSION);
         let Some(file) = parsed else {
@@ -93,11 +96,14 @@ impl Library {
         if !entries.iter().any(|e| e.slug == DEFAULT_SLUG) {
             entries.insert(0, default_entry());
         }
-        Library { entries }
+        Library { entries, unreadable: false }
     }
 
     /// Grava em um arquivo temporário e renomeia (a biblioteca nunca fica pela metade).
     pub fn save(&self, path: &Path) -> Result<()> {
+        if self.unreadable {
+            anyhow::bail!("não consegui ler {}; não vou sobrescrevê-lo", path.display());
+        }
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).with_context(|| format!("não consegui criar {}", parent.display()))?;
         }
@@ -159,6 +165,15 @@ impl Library {
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn unreadable_file_is_never_overwritten() {
+        let d = tempdir().unwrap();
+        let dir_as_file = d.path().join("library.json");
+        std::fs::create_dir(&dir_as_file).unwrap(); // ler uma pasta falha, mas não com "não encontrado"
+        let l = Library::load(&dir_as_file);
+        assert!(l.save(&dir_as_file).is_err());
+    }
 
     fn slugs(l: &Library) -> Vec<String> {
         l.entries().iter().map(|e| e.slug.clone()).collect()

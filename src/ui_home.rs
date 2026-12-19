@@ -105,11 +105,14 @@ impl App {
                 _ => ("JOGAR", accent),
             };
             let enabled = playing || (!matches!(phase, Phase::Working) && ok);
+            let working = matches!(phase, Phase::Working).then(|| launcher::PROGRESS.lock().unwrap().clone());
+            let bar_text = working.as_ref().map(|p| format!("{} — {:.0}%", p.text, launcher::overall_progress(p) * 100.0));
+            let progress = working.as_ref().zip(bar_text.as_deref()).map(|(p, t)| (launcher::overall_progress(p), t));
             let size = vec2(200.0, 58.0);
             let at = Rect::from_center_size(bar.center(), size);
             // new_child não mexe no cursor do layout (scope_builder comeria o espaço acima da barra)
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(at));
-            if glass::play_button(&mut child, &bd, label, size, if label.len() > 6 { 15.0 } else { 20.0 }, tint, tint == accent, enabled).clicked() {
+            if glass::play_button(&mut child, &bd, label, size, if label.len() > 6 { 15.0 } else { 20.0 }, tint, tint == accent, enabled, progress).clicked() {
                 if !playing {
                     self.play(&ctx, slug);
                 } else if self.kill_asked.is_some() {
@@ -140,7 +143,8 @@ impl App {
                     .align(egui::Align2::LEFT_CENTER)
                     .min_size(vec2(0.0, 40.0))
                     .desired_width(w - 28.0);
-                if child.add_enabled(!matches!(phase, Phase::Working | Phase::Playing), edit).changed() {
+                // grava ao sair do campo (Enter ou clique fora), não a cada tecla
+                if child.add_enabled(!matches!(phase, Phase::Working | Phase::Playing), edit).lost_focus() {
                     save_config(&self.cfg);
                 }
             }
@@ -151,12 +155,6 @@ impl App {
                 ui.add(egui::Label::new(RichText::new(m).size(13.0).color(Color32::from_white_alpha(178))).wrap().selectable(true));
             }
             match &phase {
-                Phase::Working => {
-                    ui.add_space(12.0);
-                    let p = launcher::PROGRESS.lock().unwrap().clone();
-                    let frac = launcher::overall_progress(&p);
-                    glass::progress(ui, &bd, frac, &format!("{} — {:.0}%", p.text, frac * 100.0), accent);
-                }
                 Phase::Error(e) => {
                     // altura fixa: erro comprido rola em vez de empurrar o banner para fora
                     ui.add_space(12.0);
@@ -173,7 +171,7 @@ impl App {
                     ui.add_space(10.0);
                     ui.allocate_ui_with_layout(vec2(ui.available_width(), 16.0), egui::Layout::top_down(egui::Align::Center), |ui| ui.label(RichText::new("O que não foi salvo no jogo se perde. Clique em CONFIRMAR para fechar.").size(13.0).color(Color32::from_white_alpha(191))));
                 }
-                Phase::Idle | Phase::Playing => {}
+                Phase::Idle | Phase::Working | Phase::Playing => {}
             }
             if !ok {
                 ui.add_space(10.0);
@@ -184,6 +182,8 @@ impl App {
             let (hero, _) = ui.allocate_exact_size(ui.available_size(), egui::Sense::hover());
             let installed = self.instances.get(slug).and_then(|i| i.as_ref()).map(|i| format!("Minecraft {}", i.mc));
             let status = match &phase {
+                // com o jogo já instalado, conferir os arquivos não é "instalar": é preparar para abrir
+                Phase::Working if installed.is_some() => ("Abrindo o jogo", Color32::from_rgb(251, 191, 36)),
                 Phase::Working => ("Instalando", Color32::from_rgb(251, 191, 36)),
                 Phase::Playing => ("Em jogo", Color32::from_rgb(74, 222, 128)),
                 Phase::Error(_) => ("Algo deu errado", Color32::from_rgb(255, 150, 150)),

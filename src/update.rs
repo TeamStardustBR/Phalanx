@@ -226,17 +226,28 @@ pub fn poll(idle: bool, ctx: &eframe::egui::Context) {
 }
 
 /// Caminho do executável guardado antes da troca (depois dela o sistema já não sabe o nome certo).
-static INSTALLED: Mutex<Option<PathBuf>> = Mutex::new(None);
+static INSTALLED: Mutex<Option<(PathBuf, Option<String>)>> = Mutex::new(None);
+
+/// Confere de novo o arquivo baixado: ele esperou numa pasta em que qualquer programa do usuário escreve.
+fn recheck(file: &Path, sha256: &str) -> Result<()> {
+    let got = hex::encode(Sha256::digest(std::fs::read(file)?));
+    if !got.eq_ignore_ascii_case(sha256) {
+        bail!("o arquivo da atualização foi alterado depois de baixado e não foi usado");
+    }
+    Ok(())
+}
 
 fn install(file: &Path, sha256: &str) -> Result<()> {
     let exe = std::env::current_exe()?;
     match detect().context("instalação desconhecida")? {
         // o instalador só roda na saída: ele precisa do launcher fechado
-        Kind::Windows => *INSTALLED.lock().unwrap() = Some(file.to_path_buf()),
+        // (o arquivo é conferido de novo na saída, logo antes de rodar)
+        Kind::Windows => *INSTALLED.lock().unwrap() = Some((file.to_path_buf(), Some(sha256.to_string()))),
         Kind::Mac => {
             let app = mac_bundle(&exe).context("app não encontrado")?;
+            recheck(file, sha256)?;
             swap_app(file, app)?;
-            *INSTALLED.lock().unwrap() = Some(app.to_path_buf());
+            *INSTALLED.lock().unwrap() = Some((app.to_path_buf(), None));
         }
         kind @ (Kind::Deb | Kind::Rpm | Kind::Pacman) => {
             let args: &[&str] = match kind {
@@ -251,7 +262,7 @@ fn install(file: &Path, sha256: &str) -> Result<()> {
             if !status.success() {
                 bail!("a instalação foi cancelada ou falhou ({status})");
             }
-            *INSTALLED.lock().unwrap() = Some(exe);
+            *INSTALLED.lock().unwrap() = Some((exe, None));
         }
         Kind::Flatpak => bail!("o Flatpak é atualizado pelo terminal"),
     }
@@ -280,7 +291,10 @@ fn checked_install(shell: &[&str], file: &Path, sha256: &str, installer: &[&str]
 }
 
 fn relaunch() -> Result<()> {
-    let path = INSTALLED.lock().unwrap().clone().context("nada instalado")?;
+    let (path, sha256) = INSTALLED.lock().unwrap().clone().context("nada instalado")?;
+    if let Some(sha) = sha256 {
+        recheck(&path, &sha)?;
+    }
     if cfg!(target_os = "macos") {
         Command::new("open").arg("-n").arg(path).spawn()?;
     } else if cfg!(windows) {
@@ -364,6 +378,17 @@ mod tests {
         std::fs::write(&pkg, b"trocado por um mod").unwrap();
         assert!(!run().success());
         assert!(!out.exists(), "o instalador não pode nem rodar");
+    }
+
+    #[test]
+    fn recheck_rejects_a_file_swapped_after_download() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("update.exe");
+        std::fs::write(&f, b"ok").unwrap();
+        let sha = hex::encode(Sha256::digest(b"ok"));
+        assert!(recheck(&f, &sha).is_ok());
+        std::fs::write(&f, b"trocado").unwrap();
+        assert!(recheck(&f, &sha).is_err());
     }
 
     #[test]

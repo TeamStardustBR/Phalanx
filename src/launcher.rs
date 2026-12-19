@@ -36,6 +36,14 @@ pub fn overall_progress(p: &Progress) -> f32 {
     ((p.stage.max(1) - 1) as f32 + p.sub) / TOTAL_STAGES as f32
 }
 
+/// Um arquivo do jogo faltou ou estava ruim e vai ser baixado: a etapa 2 deixa de ser só "conferindo".
+fn note_download() {
+    let mut p = PROGRESS.lock().unwrap();
+    if p.stage == 2 {
+        p.text = "Baixando o Minecraft".into();
+    }
+}
+
 fn set_stage(stage: u32, text: &str) {
     *PROGRESS.lock().unwrap() = Progress { stage, text: text.into(), sub: 0.0 };
 }
@@ -87,6 +95,7 @@ pub(crate) async fn ensure_file(client: &reqwest::Client, job: &Job) -> Result<(
     if let Some(p) = job.dest.parent() {
         fs::create_dir_all(p).await?;
     }
+    note_download();
     let mut last = anyhow!("nenhuma URL");
     for url in &job.urls {
         let resp = match client.get(url).send().await.and_then(|r| r.error_for_status()) {
@@ -120,9 +129,15 @@ pub(crate) async fn ensure_file(client: &reqwest::Client, job: &Job) -> Result<(
 }
 
 pub(crate) async fn ensure_all(client: &reqwest::Client, label: &str, jobs: Vec<Job>) -> Result<()> {
+    ensure_all_in(client, label, jobs, (0.0, 1.0)).await
+}
+
+/// Como `ensure_all`, mas a barra da etapa anda só dentro de `span` (início, fim). Uma etapa com
+/// vários lotes (jar e bibliotecas, depois assets) divide a barra entre eles, sem voltar para o zero.
+pub(crate) async fn ensure_all_in(client: &reqwest::Client, label: &str, jobs: Vec<Job>, span: (f32, f32)) -> Result<()> {
     let total = jobs.len();
     println!("  {label}: {total} arquivo(s)");
-    set_sub(0.0);
+    set_sub(span.0);
     let mut s = stream::iter(jobs)
         .map(|j| async move {
             ensure_file(client, &j)
@@ -134,7 +149,7 @@ pub(crate) async fn ensure_all(client: &reqwest::Client, label: &str, jobs: Vec<
     while let Some(r) = s.next().await {
         r?;
         done += 1;
-        set_sub(done as f32 / total.max(1) as f32);
+        set_sub(span.0 + (span.1 - span.0) * done as f32 / total.max(1) as f32);
         if done % 500 == 0 {
             println!("    {done}/{total}");
         }
@@ -176,7 +191,8 @@ fn game_job(url: String, dest: PathBuf, sha1: Option<&str>) -> Result<Job> {
     Ok(Job { urls: vec![url], dest, hash: Some((Algo::Sha1, sha1.into())) })
 }
 
-/// O sha1 que o Maven publica ao lado do jar (`<jar>.sha1`).
+/// O sha1 que o Maven publica ao lado do jar (`<jar>.sha1`). Vem do mesmo host (https, da lista
+/// permitida) que o jar: garante que o download não corrompeu, mas não é uma fonte independente.
 async fn maven_sha1(client: &reqwest::Client, jar_url: &str) -> Result<String> {
     let text = client.get(format!("{jar_url}.sha1")).send().await?.error_for_status()?.text().await?;
     let h = text.split_whitespace().next().unwrap_or("");
@@ -343,9 +359,7 @@ async fn download_mrpack(client: &reqwest::Client, root: &Path, slug: &str, v: &
     let job = Job {
         urls: vec![url.to_string()],
         dest: dest.clone(),
-        hash: f["hashes"]["sha512"]
-            .as_str()
-            .map(|h| (Algo::Sha512, h.to_string())),
+        hash: Some((Algo::Sha512, f["hashes"]["sha512"].as_str().context("o .mrpack veio sem sha512")?.to_string())),
     };
     ensure_file(client, &job).await?;
     Ok(dest)
@@ -738,7 +752,7 @@ pub async fn prepare(o: &PrepareOpts<'_>) -> Result<Launch> {
     let (mc, loader) = (info.mc.clone(), info.fabric_loader.clone());
 
     println!("[2/5] Minecraft {mc}");
-    set_stage(2, "Baixando o Minecraft");
+    set_stage(2, "Conferindo os arquivos do jogo"); // vira "Baixando…" se algum arquivo faltar
     let vanilla = ensure_vanilla_json(&client, &root, &mc).await?;
     let component = vanilla["javaVersion"]["component"].as_str().unwrap_or("jre-legacy").to_string();
     let major = vanilla["javaVersion"]["majorVersion"].as_u64().unwrap_or(8) as u32;
@@ -757,7 +771,7 @@ pub async fn prepare(o: &PrepareOpts<'_>) -> Result<Launch> {
         jobs.push(game_job(art["url"].as_str().context("lib sem url")?.into(), dest.clone(), art["sha1"].as_str())?);
         push_lib(&mut classpath, lib_key(lib["name"].as_str().unwrap_or("")), dest);
     }
-    ensure_all(&client, "jar + bibliotecas", jobs).await?;
+    ensure_all_in(&client, "jar + bibliotecas", jobs, (0.0, 0.2)).await?; // os assets são a maior parte
 
     let ai = &vanilla["assetIndex"];
     let ai_id = ai["id"].as_str().context("sem assetIndex")?;
@@ -776,7 +790,7 @@ pub async fn prepare(o: &PrepareOpts<'_>) -> Result<Launch> {
             });
         }
     }
-    ensure_all(&client, "assets", jobs).await?;
+    ensure_all_in(&client, "assets", jobs, (0.2, 1.0)).await?;
 
     println!("[3/5] Java");
     set_stage(3, "Baixando o Java");
@@ -1103,7 +1117,7 @@ mod tests {
         // a etapa "Baixando o Java" não pode engolir o download do jar/bibliotecas/assets do Minecraft
         let src = include_str!("launcher.rs");
         let java = src.find("set_stage(3, \"Baixando o Java\")").expect("etapa do Java");
-        let assets = src.find("ensure_all(&client, \"assets\"").expect("download dos assets");
+        let assets = src.find("ensure_all_in(&client, \"assets\"").expect("download dos assets");
         let fabric = src.find("set_stage(4, \"Instalando o Fabric\")").expect("etapa do Fabric");
         assert!(assets < java, "a etapa do Java começa antes de os assets terminarem de baixar");
         assert!(java < fabric, "a etapa do Java tem que vir antes da do Fabric");
