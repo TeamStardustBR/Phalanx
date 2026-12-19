@@ -3,7 +3,7 @@
 //! Uso: phalanx-launcher <slug-do-modpack> [nick] [--dry]
 //!
 //! Fluxo: Modrinth (.mrpack) -> Minecraft vanilla -> perfil Fabric -> java.
-//! Linux, Windows e macOS, só login offline. Tudo fica na pasta de dados (ver `paths`).
+//! Linux, Windows e macOS, login offline ou Microsoft (`msauth`). Tudo fica na pasta de dados (ver `paths`).
 use anyhow::{Context, Result, anyhow, bail};
 use futures::{StreamExt, stream};
 use md5::Md5;
@@ -565,6 +565,8 @@ pub struct PrepareOpts<'a> {
     pub java_override: &'a str,
     pub mc_override: Option<&'a str>,
     pub reinstall: bool,
+    /// uuid da conta Microsoft em uso (jogo online); `None` = offline
+    pub ms_uuid: Option<&'a str>,
 }
 
 /// Só instala se a instância não existe, se saiu outra versão do pack, se pediram outro Minecraft ou se
@@ -820,17 +822,24 @@ pub async fn prepare(o: &PrepareOpts<'_>) -> Result<Launch> {
     let sep = if cfg!(windows) { ";" } else { ":" };
     let mut cp: Vec<String> = classpath.iter().map(|(_, p)| p.display().to_string()).collect();
     cp.push(client_jar.display().to_string());
+    let (auth_name, auth_uuid, auth_token, user_type) = match o.ms_uuid {
+        Some(u) => {
+            let s = crate::msauth::session(&client, u).await?;
+            (s.name, s.uuid, s.token, "msa")
+        }
+        None => (nick.clone(), offline_uuid(&nick), "0".to_string(), "legacy"),
+    };
     let vars: HashMap<&str, String> = HashMap::from([
-        ("auth_player_name", nick.clone()),
+        ("auth_player_name", auth_name),
         ("version_name", mc.clone()),
         ("game_directory", game_dir.display().to_string()),
         ("assets_root", assets_dir.display().to_string()),
         ("assets_index_name", ai_id.to_string()),
-        ("auth_uuid", offline_uuid(&nick)),
-        ("auth_access_token", "0".into()),
+        ("auth_uuid", auth_uuid),
+        ("auth_access_token", auth_token),
         ("clientid", "0".into()),
         ("auth_xuid", "0".into()),
-        ("user_type", "legacy".into()),
+        ("user_type", user_type.into()),
         ("version_type", "Phalanx".into()),
         ("natives_directory", natives.display().to_string()),
         ("launcher_name", "phalanx-launcher".into()),
