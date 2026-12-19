@@ -4,7 +4,7 @@ use discord_rich_presence::{DiscordIpc, DiscordIpcClient, activity::{Activity, T
 use std::sync::Mutex;
 
 /// ID da aplicação no Discord Developer Portal. Vazio = presença desligada.
-const APP_ID: &str = "";
+const APP_ID: &str = "1583698225343369266";
 
 static CLIENT: Mutex<Option<DiscordIpcClient>> = Mutex::new(None);
 
