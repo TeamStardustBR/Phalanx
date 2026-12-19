@@ -6,6 +6,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod accounts;
+mod discord;
 mod fmt;
 mod glass;
 mod java_runtime;
@@ -231,6 +232,7 @@ struct App {
     shown: (Page, f64),
     /// aba aberta em Configurações (0 Jogo, 1 Aparência, 2 Sistema)
     settings_tab: usize,
+    settings_warm: bool,
     /// Java personalizado escolhido? E o caminho guardado enquanto se usa o automático.
     java_custom: bool,
     java_stash: String,
@@ -367,6 +369,7 @@ impl App {
             cfg,
             phase: Arc::new(Mutex::new(phase)),
             page: if std::env::var("PHALANX_PAGE").as_deref() == Ok("settings") { Page::Settings } else if std::env::var("PHALANX_PAGE").as_deref() == Ok("discover") { Page::Discover } else if std::env::var("PHALANX_PAGE").as_deref() == Ok("profile") { Page::Profile } else if let Ok(slug) = std::env::var("PHALANX_DETAIL") { Page::Detail(slug) } else { Page::Library },
+            settings_warm: false,
             settings_tab: std::env::var("PHALANX_TAB").ok().and_then(|v| v.parse().ok()).unwrap_or(0).min(2),
             metas,
             incoming_metas,
@@ -460,7 +463,9 @@ impl App {
                 ctx.request_repaint();
                 let log = root().join("game.log");
                 let started = Instant::now();
+                discord::playing(MODPACKS.iter().find(|m| m.0 == slug).map_or("Minecraft", |m| m.1));
                 let ran = launcher::run_game(&l, Some(&log));
+                discord::idle();
                 if let Some(secs) = session_secs(&ran, started.elapsed()) {
                     let now = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
@@ -968,6 +973,19 @@ impl eframe::App for App {
                 });
         }
 
+        // as abas de Ajustes, na 1ª vez, travam o quadro (fontes e layout novos) e o relógio "gasta" a animação
+        // da cápsula; desenhar todas uma vez, invisíveis e sob o véu da abertura, tira o travamento do uso
+        if !self.settings_warm && !MULTIMODPACK {
+            self.settings_warm = true;
+            let (accent, tab) = (accent_of(&self.cfg), self.settings_tab);
+            let mut ghost = ui.new_child(egui::UiBuilder::new().max_rect(ui.max_rect()).invisible());
+            for t in 0..3 {
+                self.settings_tab = t;
+                ghost.push_id(("warm", t), |ui| self.settings_content(ui, &bd, accent));
+            }
+            self.settings_tab = tab;
+        }
+
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.inner_margin(egui::Margin::same(20)))
             .show(ui, |ui| {
@@ -1079,6 +1097,7 @@ fn main() -> Result<()> {
     // PHALANX_RENDERER (auto|vulkan|opengl) tem prioridade sobre o config.json, para testes
     let pref = std::env::var("PHALANX_RENDERER").unwrap_or_else(|_| load_config().renderer);
     let (gfx, why) = choose_gfx(&pref);
+    std::thread::spawn(discord::idle);
     eprintln!("Renderizador: {why}");
     *ACTIVE_GFX.lock().unwrap() = why;
     match run_window(gfx) {
