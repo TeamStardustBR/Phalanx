@@ -1,12 +1,13 @@
-//! Contas do jogador (hoje só offline; a Microsoft entra depois com o registro do aplicativo).
+//! Contas do jogador: offline e Microsoft (o token da Microsoft fica em `msauth`, não aqui).
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-/// Tipo da conta. Só `Offline` existe por enquanto; a Microsoft entra aqui sem migrar o arquivo.
+/// Tipo da conta. Na Microsoft o id é `ms-<uuid>`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     Offline,
+    Microsoft,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -153,6 +154,23 @@ impl Accounts {
         Ok(id)
     }
 
+    /// Adiciona (ou atualiza o nome de) uma conta Microsoft. Devolve o id.
+    pub fn add_microsoft(&mut self, uuid: &str, name: &str) -> Result<String, AccountError> {
+        if !crate::launcher::valid_nick(name) || !crate::msauth::valid_uuid(uuid) {
+            return Err(AccountError::InvalidName);
+        }
+        let id = format!("ms-{uuid}");
+        if let Some(a) = self.list.iter_mut().find(|a| a.id == id) {
+            a.name = name.to_string();
+            return Ok(id);
+        }
+        if self.list.iter().any(|a| a.name.eq_ignore_ascii_case(name)) {
+            return Err(AccountError::Duplicate);
+        }
+        self.list.push(Account { id: id.clone(), name: name.to_string(), kind: Kind::Microsoft });
+        Ok(id)
+    }
+
     /// Remove uma conta; se era a ativa, a primeira restante passa a ser. A última não sai.
     pub fn remove(&mut self, id: &str) -> Result<(), AccountError> {
         let Some(pos) = self.list.iter().position(|a| a.id == id) else { return Err(AccountError::NotFound) };
@@ -288,13 +306,25 @@ mod tests {
         let p = d.path().join("accounts.json");
         let json = r#"{"active":"offline-lucas","accounts":[
             {"id":"offline-lucas","name":"Lucas","kind":"offline"},
-            {"id":"ms-1","name":"Fulano","kind":"microsoft"},
+            {"id":"x-1","name":"Fulano","kind":"futuro"},
             {"id":"offline-amigo","name":"Amigo","kind":"offline"}]}"#;
         std::fs::write(&p, json).unwrap();
         let a = Accounts::load_in(&p, "Player");
         assert_eq!(names(&a), vec!["Lucas", "Amigo"]);
         assert_eq!(a.active().name, "Lucas");
         assert_eq!(std::fs::read_to_string(d.path().join("accounts.json.bak")).unwrap(), json, "o original fica guardado antes de qualquer gravação");
+    }
+
+    #[test]
+    fn add_microsoft_rejects_bad_uuid_and_name_clash_and_updates_renamed() {
+        let mut a = Accounts::default_with("Lucas");
+        let u = "069a79f444e94726a5befca90e38aaf5";
+        assert_eq!(a.add_microsoft("../x", "Notch"), Err(AccountError::InvalidName));
+        assert_eq!(a.add_microsoft(u, "lucas"), Err(AccountError::Duplicate));
+        let id = a.add_microsoft(u, "Notch").unwrap();
+        assert_eq!(id, format!("ms-{u}"));
+        assert_eq!(a.add_microsoft(u, "Notch2").unwrap(), id);
+        assert_eq!(names(&a), vec!["Lucas", "Notch2"]);
     }
 
     #[test]

@@ -1,5 +1,7 @@
 //! Tela Perfil: contas do jogador.
 use crate::accounts::{self, Kind};
+use crate::msauth::{self, Login, LoginState};
+use std::sync::{Arc, atomic::Ordering};
 use crate::{App, Phase, accent_of, glass, save_config};
 use eframe::egui::{self, Color32, RichText, vec2};
 
@@ -14,6 +16,7 @@ pub(crate) struct ProfileState {
     add_name: String,
     add_error: Option<String>,
     confirm_remove: Option<String>,
+    login: Arc<Login>,
 }
 
 impl App {
@@ -24,6 +27,31 @@ impl App {
         }
         self.cfg.nick = self.accounts.active().name.clone();
         save_config(&self.cfg);
+    }
+
+    /// Login Microsoft em segundo plano; a interface lê `profile.login.state`.
+    fn start_ms_login(&mut self, ctx: &egui::Context) {
+        let login = self.profile.login.clone();
+        login.cancel.store(false, Ordering::Relaxed);
+        *login.state.lock().unwrap() = LoginState::Working;
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let run = || -> anyhow::Result<(String, String)> {
+                let rt = tokio::runtime::Runtime::new()?;
+                let c = crate::launcher::http_client()?;
+                rt.block_on(msauth::login(
+                    &c,
+                    |d| {
+                        *login.state.lock().unwrap() = LoginState::Code { user_code: d.user_code.clone(), url: d.url.clone() };
+                        ctx.request_repaint();
+                    },
+                    &login.cancel,
+                ))
+            };
+            let r = run().map_err(|e| format!("{e:#}"));
+            *login.state.lock().unwrap() = LoginState::Done(r);
+            ctx.request_repaint();
+        });
     }
 
     pub(crate) fn profile_page(&mut self, ui: &mut egui::Ui) {
@@ -58,6 +86,7 @@ impl App {
                         ui.add(egui::Label::new(RichText::new(&a.name).size(16.0)).truncate());
                         let kind = match a.kind {
                             Kind::Offline => "Conta offline",
+                            Kind::Microsoft => "Conta Microsoft",
                         };
                         ui.label(RichText::new(kind).size(12.0).weak());
                     });
@@ -87,6 +116,7 @@ impl App {
         ui.add_space(14.0);
 
         let mut add = false;
+        let (mut start_ms, mut cancel_ms) = (false, false);
         glass::material_card(ui, &bd, 26.0, 20, |ui| {
             ui.set_width(ui.available_width());
             ui.label(RichText::new("Adicionar conta").size(18.0));
@@ -112,9 +142,33 @@ impl App {
             ui.add_space(14.0);
             ui.separator();
             ui.add_space(10.0);
-            glass::button(ui, &bd, "Entrar com Microsoft", vec2(240.0, 38.0), 14.0, None, false);
-            ui.add_space(4.0);
-            ui.label(RichText::new("Precisa do registro do aplicativo na Microsoft; ainda não disponível.").size(12.0).weak());
+            match &*self.profile.login.state.lock().unwrap() {
+                LoginState::Idle | LoginState::Done(_) => {
+                    if glass::button(ui, &bd, "Entrar com Microsoft", vec2(240.0, 38.0), 14.0, None, true).clicked() {
+                        start_ms = true;
+                    }
+                }
+                LoginState::Working => {
+                    ui.label("Entrando…");
+                }
+                LoginState::Code { user_code, url } => {
+                    ui.label(format!("Abra {url} e digite o código:"));
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(user_code).size(26.0).strong());
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if glass::button(ui, &bd, "Abrir página", vec2(130.0, 32.0), 13.0, Some(accent), true).clicked() {
+                            let _ = std::process::Command::new(crate::ui_detail::opener_command(std::env::consts::OS)).arg(url).spawn();
+                        }
+                        if glass::button(ui, &bd, "Copiar código", vec2(130.0, 32.0), 13.0, None, true).clicked() {
+                            ui.ctx().copy_text(user_code.clone());
+                        }
+                        if glass::button(ui, &bd, "Cancelar", vec2(100.0, 32.0), 13.0, None, true).clicked() {
+                            cancel_ms = true;
+                        }
+                    });
+                }
+            }
         });
 
         // ações (depois de desenhar, para não segurar empréstimos da interface)
@@ -132,8 +186,32 @@ impl App {
         if let Some(id) = remove_id.filter(|_| can_switch) {
             self.profile.confirm_remove = None;
             match self.accounts.remove(&id) {
-                Ok(()) => self.accounts_changed(),
+                Ok(()) => {
+                    if let Some(u) = id.strip_prefix("ms-") {
+                        msauth::forget(u);
+                    }
+                    self.accounts_changed()
+                }
                 Err(e) => self.profile.add_error = Some(e.to_string()),
+            }
+        }
+        if cancel_ms {
+            self.profile.login.cancel.store(true, Ordering::Relaxed);
+        }
+        if start_ms {
+            self.start_ms_login(ui.ctx());
+        }
+        let done = {
+            let mut st = self.profile.login.state.lock().unwrap();
+            if matches!(*st, LoginState::Done(_)) { std::mem::replace(&mut *st, LoginState::Idle) } else { LoginState::Idle }
+        };
+        if let LoginState::Done(r) = done {
+            match r.and_then(|(uuid, name)| self.accounts.add_microsoft(&uuid, &name).map_err(|e| e.to_string())) {
+                Ok(_) => {
+                    self.profile.add_error = None;
+                    self.accounts_changed();
+                }
+                Err(e) => self.profile.add_error = Some(e),
             }
         }
         if add {

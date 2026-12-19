@@ -17,6 +17,7 @@ mod instance;
 mod launcher;
 mod library;
 mod modrinth;
+mod msauth;
 mod paths;
 mod search;
 mod ui_detail;
@@ -111,8 +112,8 @@ pub(crate) fn save_config(c: &Config) {
 /// Vários modpacks (Descobrir, "Meus modpacks", detalhes). Desligado: o launcher é só do Stardust RP.
 const MULTIMODPACK: bool = false;
 
-/// Tela Perfil (contas). Desligada: o nick é digitado na tela inicial e guardado no config.json.
-const PROFILE: bool = false;
+/// Tela Perfil (contas). Ligada: a conta em uso aparece na tela inicial e abre o Perfil. Desligada: o nick é digitado na tela inicial.
+const PROFILE: bool = true;
 
 /// Os modpacks que a tela inicial oferece: (slug no Modrinth, nome).
 const MODPACKS: [(&str, &str); 2] = [(library::DEFAULT_SLUG, "Stardust RP"), ("fabulously-optimized", "Fabulously Optimized")];
@@ -443,6 +444,7 @@ impl App {
         *self.phase.lock().unwrap() = Phase::Working;
         *self.active_slug.lock().unwrap() = Some(slug.to_string());
         let (cfg, phase, ctx) = (self.cfg.clone(), self.phase.clone(), ctx.clone());
+        let ms_uuid = self.accounts.active().id.strip_prefix("ms-").map(str::to_string);
         let (slug, library) = (slug.to_string(), self.library.clone());
         std::thread::spawn(move || {
             // um pânico aqui deixaria a fase em "Trabalhando" para sempre (e o botão Jogar travado)
@@ -455,6 +457,7 @@ impl App {
                     java_override: &cfg.java_path,
                     mc_override: None,
                     reinstall,
+                    ms_uuid: ms_uuid.as_deref(),
                 }))?;
                 if !launch {
                     return Ok(());
@@ -510,6 +513,7 @@ impl App {
         let row = |top: f32, h: f32| egui::Rect::from_min_size(egui::pos2(area.left(), top), egui::vec2(w, h));
 
         let name = self.accounts.active().name.clone();
+        let ms_active = self.accounts.active().kind == accounts::Kind::Microsoft;
         let account = row(area.top(), 56.0);
         let mut items = vec![(Page::Profile, "Perfil", account)];
         let mut y = account.bottom() + 18.0;
@@ -554,7 +558,7 @@ impl App {
                     p.circle_stroke(c, 16.0, Stroke::new(1.5, col));
                     p.text(c, egui::Align2::CENTER_CENTER, accounts::initial(&name).to_string(), egui::FontId::proportional(16.0), Color32::WHITE);
                     text(-8.0, &ui_library::ellipsize(&name, 13), 15.0, Color32::WHITE);
-                    text(11.0, "Conta offline", 12.0, Color32::from_white_alpha(180));
+                    text(11.0, if ms_active { "Conta Microsoft" } else { "Conta offline" }, 12.0, Color32::from_white_alpha(180));
                 }
                 Page::Library | Page::Detail(_) => {
                     // o centro óptico de um triângulo fica um pouco à esquerda do centro da caixa
@@ -1065,6 +1069,7 @@ async fn cli(mut args: Vec<String>) -> Result<()> {
         java_override: &cfg.java_path,
         mc_override: mc.as_deref(),
         reinstall: false,
+        ms_uuid: None,
     })
     .await?;
     if dry {
