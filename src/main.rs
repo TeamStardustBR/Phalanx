@@ -112,8 +112,8 @@ pub(crate) fn save_config(c: &Config) {
 /// Vários modpacks (Descobrir, "Meus modpacks", detalhes). Desligado: o launcher é só do Stardust RP.
 const MULTIMODPACK: bool = false;
 
-/// Tela Perfil (contas). Desligada: o nick é digitado na tela inicial e guardado no config.json.
-const PROFILE: bool = false;
+/// Tela Perfil (contas). Ligada: a conta em uso aparece na tela inicial e abre o Perfil. Desligada: o nick é digitado na tela inicial.
+const PROFILE: bool = true;
 
 /// Os modpacks que a tela inicial oferece: (slug no Modrinth, nome).
 const MODPACKS: [(&str, &str); 2] = [(library::DEFAULT_SLUG, "Stardust RP"), ("fabulously-optimized", "Fabulously Optimized")];
