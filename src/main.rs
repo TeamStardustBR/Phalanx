@@ -232,6 +232,7 @@ struct App {
     shown: (Page, f64),
     /// aba aberta em Configurações (0 Jogo, 1 Aparência, 2 Sistema)
     settings_tab: usize,
+    settings_warm: bool,
     /// Java personalizado escolhido? E o caminho guardado enquanto se usa o automático.
     java_custom: bool,
     java_stash: String,
@@ -368,6 +369,7 @@ impl App {
             cfg,
             phase: Arc::new(Mutex::new(phase)),
             page: if std::env::var("PHALANX_PAGE").as_deref() == Ok("settings") { Page::Settings } else if std::env::var("PHALANX_PAGE").as_deref() == Ok("discover") { Page::Discover } else if std::env::var("PHALANX_PAGE").as_deref() == Ok("profile") { Page::Profile } else if let Ok(slug) = std::env::var("PHALANX_DETAIL") { Page::Detail(slug) } else { Page::Library },
+            settings_warm: false,
             settings_tab: std::env::var("PHALANX_TAB").ok().and_then(|v| v.parse().ok()).unwrap_or(0).min(2),
             metas,
             incoming_metas,
@@ -969,6 +971,19 @@ impl eframe::App for App {
                         ui.weak("Nada por aqui ainda.");
                     });
                 });
+        }
+
+        // as abas de Ajustes, na 1ª vez, travam o quadro (fontes e layout novos) e o relógio "gasta" a animação
+        // da cápsula; desenhar todas uma vez, invisíveis e sob o véu da abertura, tira o travamento do uso
+        if !self.settings_warm && !MULTIMODPACK {
+            self.settings_warm = true;
+            let (accent, tab) = (accent_of(&self.cfg), self.settings_tab);
+            let mut ghost = ui.new_child(egui::UiBuilder::new().max_rect(ui.max_rect()).invisible());
+            for t in 0..3 {
+                self.settings_tab = t;
+                ghost.push_id(("warm", t), |ui| self.settings_content(ui, &bd, accent));
+            }
+            self.settings_tab = tab;
         }
 
         egui::CentralPanel::default()
