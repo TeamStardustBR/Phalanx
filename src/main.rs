@@ -981,7 +981,6 @@ impl eframe::App for App {
                 let last_id = ui.scope_id().with("last-frame-time");
                 let last = ui.ctx().data_mut(|d| d.get_temp::<f64>(last_id));
                 ui.ctx().data_mut(|d| d.insert_temp(last_id, now));
-                if let Some(l) = last { if now - l > 0.03 { eprintln!("GAP {:.3} at {:.3}", now - l, now); } }
                 if let Some(gap) = last.map(|l| now - l).filter(|g| *g > 0.05) {
                     // só depois do quadro que trocou a página (nele o intervalo é a ociosidade, não um travamento)
                     if self.shown.1 < now && now - self.shown.1 < 1.0 {
