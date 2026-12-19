@@ -461,12 +461,11 @@ impl App {
                 ctx.request_repaint();
                 let log = root().join("game.log");
                 let started = Instant::now();
+                discord::playing(MODPACKS.iter().find(|m| m.0 == slug).map_or("Minecraft", |m| m.1));
                 let ran = launcher::run_game(&l, Some(&log));
+                discord::idle();
                 if let Some(secs) = session_secs(&ran, started.elapsed()) {
-                let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-                discord::playing(MODPACKS.iter().find(|m| m.0 == slug).map_or("Minecraft", |m| m.1), unix);
                     let now = std::time::SystemTime::now()
-                discord::clear();
                         .duration_since(std::time::UNIX_EPOCH)
                         .map_or(0, |d| d.as_secs());
                     let mut lib = library.lock().unwrap();
@@ -1083,6 +1082,7 @@ fn main() -> Result<()> {
     // PHALANX_RENDERER (auto|vulkan|opengl) tem prioridade sobre o config.json, para testes
     let pref = std::env::var("PHALANX_RENDERER").unwrap_or_else(|_| load_config().renderer);
     let (gfx, why) = choose_gfx(&pref);
+    std::thread::spawn(discord::idle);
     eprintln!("Renderizador: {why}");
     *ACTIVE_GFX.lock().unwrap() = why;
     match run_window(gfx) {

@@ -8,8 +8,23 @@ const APP_ID: &str = "1583698225343369266";
 
 static CLIENT: Mutex<Option<DiscordIpcClient>> = Mutex::new(None);
 
-/// Mostra "Jogando {modpack}" com o tempo desde `start` (segundos Unix).
-pub fn playing(modpack: &str, start: i64) {
+static OPENED: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
+
+fn now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+}
+
+/// Launcher aberto, sem jogo: "No launcher" com o tempo desde que ele abriu.
+pub fn idle() {
+    show("No launcher", *OPENED.get_or_init(now));
+}
+
+/// Jogo aberto: "Jogando {modpack}" com o tempo de jogo.
+pub fn playing(modpack: &str) {
+    show(&format!("Jogando {modpack}"), now());
+}
+
+fn show(details: &str, start: i64) {
     if APP_ID.is_empty() {
         return;
     }
@@ -21,19 +36,9 @@ pub fn playing(modpack: &str, start: i64) {
         }
         *guard = Some(c);
     }
-    let a = Activity::new()
-        .details(format!("Jogando {modpack}"))
-        .timestamps(Timestamps::new().start(start));
+    let a = Activity::new().details(details).timestamps(Timestamps::new().start(start));
     // se falhar (Discord foi fechado), descarta o cliente para reconectar na próxima vez
     if guard.as_mut().is_some_and(|c| c.set_activity(a).is_err()) {
         *guard = None;
-    }
-}
-
-/// Tira a presença e fecha a conexão.
-pub fn clear() {
-    if let Some(mut c) = CLIENT.lock().unwrap_or_else(|e| e.into_inner()).take() {
-        let _ = c.clear_activity();
-        let _ = c.close();
     }
 }
