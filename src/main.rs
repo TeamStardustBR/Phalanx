@@ -757,6 +757,32 @@ impl App {
 impl eframe::App for App {
     /// Gancho de teste: PHALANX_HOVER="x,y" move o ponteiro; com PHALANX_PRESS=1 também clica (sem soltar).
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+        // PHALANX_CLICKS="x,y@t;x,y@t": clica em cada ponto a partir do tempo t (s); solta 0,12 s depois
+        if let Ok(list) = std::env::var("PHALANX_CLICKS") {
+            static STEP: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let now = raw.time.unwrap_or(0.0);
+            let step = STEP.load(std::sync::atomic::Ordering::Relaxed);
+            let clicks: Vec<(egui::Pos2, f64)> = list
+                .split(';')
+                .filter_map(|c| {
+                    let (xy, t) = c.split_once('@')?;
+                    let (x, y) = xy.split_once(',')?;
+                    Some((egui::pos2(x.trim().parse().ok()?, y.trim().parse().ok()?), t.trim().parse().ok()?))
+                })
+                .collect();
+            if let Some(&(pos, t)) = clicks.get(step / 2) {
+                let pressing = step % 2 == 0;
+                let due = if pressing { t } else { t + 0.12 };
+                if now >= due {
+                    raw.events.push(egui::Event::PointerMoved(pos));
+                    raw.events.push(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: pressing, modifiers: Default::default() });
+                    STEP.store(step + 1, std::sync::atomic::Ordering::Relaxed);
+                } else if step > 0 || now + 0.5 > t {
+                    raw.events.push(egui::Event::PointerMoved(pos));
+                }
+            }
+            return;
+        }
         let Ok(v) = std::env::var("PHALANX_HOVER") else { return };
         let click = std::env::var("PHALANX_CLICK").is_ok();
         let Some((x, y)) = v.split_once(',').and_then(|(a, b)| Some((a.trim().parse::<f32>().ok()?, b.trim().parse::<f32>().ok()?)))
@@ -949,6 +975,18 @@ impl eframe::App for App {
                 let now = ui.input(|i| i.time);
                 if self.shown.0 != self.page {
                     self.shown = (self.page.clone(), now);
+                }
+                // o 1º quadro de uma tela nova pode travar (fontes, layout); se o relógio pulou, a animação
+                // não pode "gastar" o pulo — senão a transição acaba antes de ser vista
+                let last_id = ui.scope_id().with("last-frame-time");
+                let last = ui.ctx().data_mut(|d| d.get_temp::<f64>(last_id));
+                ui.ctx().data_mut(|d| d.insert_temp(last_id, now));
+                if let Some(l) = last { if now - l > 0.03 { eprintln!("GAP {:.3} at {:.3}", now - l, now); } }
+                if let Some(gap) = last.map(|l| now - l).filter(|g| *g > 0.05) {
+                    // só depois do quadro que trocou a página (nele o intervalo é a ociosidade, não um travamento)
+                    if self.shown.1 < now && now - self.shown.1 < 1.0 {
+                        self.shown.1 += gap - 0.05;
+                    }
                 }
                 let dur = bd.t(0.22) as f64;
                 let t = if dur > 0.0 { ((now - self.shown.1) / dur).clamp(0.0, 1.0) as f32 } else { 1.0 };

@@ -631,16 +631,48 @@ pub fn gear_button(ui: &mut egui::Ui, bd: &Backdrop, label: &str) -> egui::Respo
 }
 
 /// O JOGAR: cápsula com luz em cima, sombra interna embaixo e letras espaçadas.
-pub fn play_button(ui: &mut egui::Ui, bd: &Backdrop, text: &str, size: Vec2, font_size: f32, color: Color32, shine: bool, enabled: bool) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(size, if enabled { egui::Sense::click() } else { egui::Sense::hover() });
+pub fn play_button(
+    ui: &mut egui::Ui,
+    bd: &Backdrop,
+    text: &str,
+    size: Vec2,
+    font_size: f32,
+    color: Color32,
+    shine: bool,
+    enabled: bool,
+    progress: Option<(f32, &str)>,
+) -> egui::Response {
+    let (home, resp) = ui.allocate_exact_size(size, if enabled { egui::Sense::click() } else { egui::Sense::hover() });
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, text));
     let ctx = ui.ctx().clone();
     let hov = ctx.animate_bool_with_time(resp.id.with("hov"), enabled && resp.hovered(), bd.t(0.15));
     let prs = ctx.animate_bool_with_time(resp.id.with("prs"), enabled && resp.is_pointer_button_down_on(), bd.t(0.08));
+    // o botão vira uma barra de progresso (0 = botão, 1 = barra) e volta a ser botão no fim
+    let morph = ctx.animate_bool_with_time(resp.id.with("morph"), progress.is_some(), bd.t(0.35));
+    let frac = ctx.animate_value_with_time(resp.id.with("frac"), progress.map_or(0.0, |p| p.0).clamp(0.0, 1.0), bd.t(0.25));
+    // o texto da barra continua visível enquanto ela volta a ser botão
+    let text_id = resp.id.with("bar-text");
+    if let Some((_, t)) = progress {
+        ctx.data_mut(|d| d.insert_temp(text_id, t.to_string()));
+    }
+    let bar_text = ctx.data(|d| d.get_temp::<String>(text_id)).unwrap_or_default();
+    // ímã: perto do ponteiro, o botão se desloca um pouco na direção dele (a área de clique fica fixa)
+    let (mut want_x, mut want_y) = (0.0, 0.0);
+    if enabled && morph == 0.0 && !bd.reduce_motion {
+        if let Some(ptr) = ctx.pointer_hover_pos() {
+            let off = (ptr - home.center()).abs() - home.size() / 2.0;
+            let near = (1.0 - off.max(Vec2::ZERO).length() / MAGNET_REACH).clamp(0.0, 1.0);
+            let pull = (ptr - home.center()) * (MAGNET_PULL * near);
+            (want_x, want_y) = (pull.x.clamp(-MAGNET_MAX.x, MAGNET_MAX.x), pull.y.clamp(-MAGNET_MAX.y, MAGNET_MAX.y));
+        }
+    }
+    let mx = ctx.animate_value_with_time(resp.id.with("mx"), want_x, bd.t(0.18));
+    let my = ctx.animate_value_with_time(resp.id.with("my"), want_y, bd.t(0.18));
+    let rect = Rect::from_center_size(home.center() + vec2(mx, my), size + (BAR_SIZE - size) * morph);
     let rect = rect.shrink2(vec2(2.5 * prs, 1.5 * prs));
     let mut p = ui.painter().clone();
     if !enabled {
-        p.multiply_opacity(0.45);
+        p.multiply_opacity(0.45 + 0.55 * morph);
     }
     let r = rect.height() / 2.0;
     let color = color.lerp_to_gamma(Color32::WHITE, 0.10 * hov);
@@ -649,17 +681,40 @@ pub fn play_button(ui: &mut egui::Ui, bd: &Backdrop, text: &str, size: Vec2, fon
     if shine && enabled {
         p.add(glow(rect, r, color));
     }
+    if morph > 0.0 {
+        // trilho da barra: a parte ainda não preenchida
+        p.add(layer(rect, color.lerp_to_gamma(Color32::BLACK, 0.8).gamma_multiply(morph)));
+    }
+    // a parte colorida: o botão inteiro quando é botão, só a fração feita quando é barra
+    let filled = 1.0 + (frac.max(0.04) - 1.0) * morph;
+    let whole = p.clone(); // sem recorte (borda e texto)
+    let p = p.with_clip_rect(rect.with_max_x(rect.left() + rect.width() * filled));
     p.add(layer(rect, color.lerp_to_gamma(Color32::BLACK, 0.25)));
-    let inner = p.with_clip_rect(rect.with_max_y(rect.bottom() - 4.0));
-    inner.add(layer(rect.translate(vec2(0.0, -4.0)), color.lerp_to_gamma(Color32::WHITE, 0.22)));
-    inner.add(layer(rect.translate(vec2(0.0, -4.0)).with_min_y(rect.top() + 2.0), color));
+    let inner = p.with_clip_rect(rect.with_max_y(rect.bottom() - 4.0 * (1.0 - morph)));
+    inner.add(layer(rect.translate(vec2(0.0, -4.0 * (1.0 - morph))), color.lerp_to_gamma(Color32::WHITE, 0.22)));
+    inner.add(layer(rect.translate(vec2(0.0, -4.0 * (1.0 - morph))).with_min_y(rect.top() + 2.0 * (1.0 - morph)), color));
+    let p = whole;
     p.add(outline(rect, r, 77));
-    let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), font("extrabold", font_size), Color32::WHITE);
-    job.sections[0].format.extra_letter_spacing = 1.5;
-    let galley = p.layout_job(job);
-    p.galley(rect.center() - galley.size() / 2.0, galley, Color32::WHITE);
+    let a = 1.0 - morph;
+    if a > 0.02 {
+        let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), font("extrabold", font_size), Color32::WHITE.gamma_multiply(a));
+        job.sections[0].format.extra_letter_spacing = 1.5;
+        let galley = p.layout_job(job);
+        p.galley(rect.center() - galley.size() / 2.0, galley, Color32::WHITE);
+    }
+    if morph > 0.02 {
+        p.text(rect.center(), egui::Align2::CENTER_CENTER, bar_text, font("medium", 12.5), Color32::WHITE.gamma_multiply(morph));
+    }
     if enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp }
 }
+
+/// Tamanho da barra em que o botão de jogar se transforma (cabe entre o seletor e o nick, mesmo na janela mínima).
+const BAR_SIZE: Vec2 = vec2(280.0, 30.0);
+
+/// Ímã do botão de jogar: alcance (px além da borda), força (fração da distância ao centro) e deslocamento máximo.
+const MAGNET_REACH: f32 = 110.0;
+const MAGNET_PULL: f32 = 0.12;
+const MAGNET_MAX: Vec2 = vec2(14.0, 7.0);
 
 /// Cápsula plana (sem desfoque) com borda iluminada: a seleção da barra lateral e o
 /// destaque ao passar o ponteiro, que ficam DENTRO da folha de vidro (sem empilhar vidro).
