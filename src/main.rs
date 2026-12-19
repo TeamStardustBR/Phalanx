@@ -6,6 +6,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod accounts;
+mod discord;
 mod fmt;
 mod glass;
 mod java_runtime;
@@ -462,7 +463,10 @@ impl App {
                 let started = Instant::now();
                 let ran = launcher::run_game(&l, Some(&log));
                 if let Some(secs) = session_secs(&ran, started.elapsed()) {
+                let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+                discord::playing(MODPACKS.iter().find(|m| m.0 == slug).map_or("Minecraft", |m| m.1), unix);
                     let now = std::time::SystemTime::now()
+                discord::clear();
                         .duration_since(std::time::UNIX_EPOCH)
                         .map_or(0, |d| d.as_secs());
                     let mut lib = library.lock().unwrap();
