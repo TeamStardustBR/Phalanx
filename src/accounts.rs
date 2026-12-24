@@ -22,7 +22,6 @@ pub enum AccountError {
     InvalidName,
     Duplicate,
     NotFound,
-    LastOne,
 }
 
 impl std::fmt::Display for AccountError {
@@ -31,7 +30,6 @@ impl std::fmt::Display for AccountError {
             AccountError::InvalidName => "o nome deve ter de 3 a 16 letras, números ou _",
             AccountError::Duplicate => "já existe uma conta com esse nome",
             AccountError::NotFound => "conta não encontrada",
-            AccountError::LastOne => "não dá para remover a última conta",
         })
     }
 }
@@ -154,30 +152,34 @@ impl Accounts {
         Ok(id)
     }
 
-    /// Adiciona (ou atualiza o nome de) uma conta Microsoft. Devolve o id.
+    /// Adiciona (ou atualiza o nome de) uma conta Microsoft; substitui a offline de mesmo nick. Devolve o id.
     pub fn add_microsoft(&mut self, uuid: &str, name: &str) -> Result<String, AccountError> {
         if !crate::launcher::valid_nick(name) || !crate::msauth::valid_uuid(uuid) {
             return Err(AccountError::InvalidName);
         }
         let id = format!("ms-{uuid}");
-        if let Some(a) = self.list.iter_mut().find(|a| a.id == id) {
-            a.name = name.to_string();
-            return Ok(id);
-        }
-        if self.list.iter().any(|a| a.name.eq_ignore_ascii_case(name)) {
+        if self.list.iter().any(|a| a.kind == Kind::Microsoft && a.id != id && a.name.eq_ignore_ascii_case(name)) {
             return Err(AccountError::Duplicate);
         }
-        self.list.push(Account { id: id.clone(), name: name.to_string(), kind: Kind::Microsoft });
+        if let Some(pos) = self.list.iter().position(|a| a.kind == Kind::Offline && a.name.eq_ignore_ascii_case(name)) {
+            if self.list.remove(pos).id == self.active {
+                self.active = id.clone();
+            }
+        }
+        match self.list.iter_mut().find(|a| a.id == id) {
+            Some(a) => a.name = name.to_string(),
+            None => self.list.push(Account { id: id.clone(), name: name.to_string(), kind: Kind::Microsoft }),
+        }
         Ok(id)
     }
 
-    /// Remove uma conta; se era a ativa, a primeira restante passa a ser. A última não sai.
+    /// Remove uma conta; se era a ativa, a primeira restante passa a ser. No lugar da última entra a offline `Player`.
     pub fn remove(&mut self, id: &str) -> Result<(), AccountError> {
         let Some(pos) = self.list.iter().position(|a| a.id == id) else { return Err(AccountError::NotFound) };
-        if self.list.len() == 1 {
-            return Err(AccountError::LastOne);
-        }
         self.list.remove(pos);
+        if self.list.is_empty() {
+            self.list.push(offline_account("Player"));
+        }
         if self.active == id {
             self.active = self.list[0].id.clone();
         }
@@ -265,10 +267,11 @@ mod tests {
     }
 
     #[test]
-    fn remove_last_refused_and_unknown_is_error() {
+    fn remove_last_becomes_player_and_unknown_is_error() {
         let mut a = Accounts::default_with("Lucas");
         let id = a.list()[0].id.clone();
-        assert_eq!(a.remove(&id), Err(AccountError::LastOne));
+        a.remove(&id).unwrap();
+        assert_eq!((names(&a), a.active().name.as_str()), (vec!["Player"], "Player"));
         a.add_offline("Ana").unwrap();
         assert_eq!(a.remove("nao-existe"), Err(AccountError::NotFound));
         assert_eq!(a.set_active("nao-existe"), Err(AccountError::NotFound));
@@ -297,7 +300,6 @@ mod tests {
     #[test]
     fn error_messages_are_in_portuguese() {
         assert!(AccountError::InvalidName.to_string().contains("3 a 16"));
-        assert!(AccountError::LastOne.to_string().contains("última"));
     }
 
     #[test]
@@ -320,11 +322,26 @@ mod tests {
         let mut a = Accounts::default_with("Lucas");
         let u = "069a79f444e94726a5befca90e38aaf5";
         assert_eq!(a.add_microsoft("../x", "Notch"), Err(AccountError::InvalidName));
-        assert_eq!(a.add_microsoft(u, "lucas"), Err(AccountError::Duplicate));
         let id = a.add_microsoft(u, "Notch").unwrap();
         assert_eq!(id, format!("ms-{u}"));
         assert_eq!(a.add_microsoft(u, "Notch2").unwrap(), id);
         assert_eq!(names(&a), vec!["Lucas", "Notch2"]);
+    }
+
+    #[test]
+    fn add_microsoft_replaces_offline_with_same_nick() {
+        let (u, u2) = ("069a79f444e94726a5befca90e38aaf5", "169a79f444e94726a5befca90e38aaf5");
+        let mut a = Accounts::default_with("lucas");
+        a.add_offline("Ana").unwrap();
+        let id = a.add_microsoft(u, "Lucas").unwrap();
+        assert_eq!(names(&a), vec!["Ana", "Lucas"]);
+        assert_eq!(a.active().id, id, "a offline estava em uso: a Microsoft assume");
+        assert_eq!(a.add_microsoft(u2, "Lucas"), Err(AccountError::Duplicate), "outra conta Microsoft não é substituída");
+        // conta já conectada que mudou de nick para o de uma offline que não está em uso
+        a.add_offline("Bob").unwrap();
+        a.set_active("offline-ana").unwrap();
+        a.add_microsoft(u, "Bob").unwrap();
+        assert_eq!((names(&a), a.active().name.as_str()), (vec!["Ana", "Bob"], "Ana"));
     }
 
     #[test]

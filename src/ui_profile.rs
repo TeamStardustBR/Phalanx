@@ -68,7 +68,8 @@ impl App {
         let mut remove_id: Option<String> = None;
         let mut cancel = false;
         let active_id = self.accounts.active().id.clone();
-        let only_one = self.accounts.list().len() <= 1;
+        // a offline "Player" é o que sobra ao remover a última: sozinha, não há o que remover
+        let only_player = matches!(self.accounts.list(), [a] if a.kind == Kind::Offline && a.name == "Player");
         glass::material_card(ui, &bd, 26.0, 20, |ui| {
             ui.set_width(ui.available_width());
             ui.label(RichText::new("Contas").size(18.0));
@@ -99,7 +100,7 @@ impl App {
                                 remove_id = Some(a.id.clone());
                             }
                         } else {
-                            if glass::button(ui, &bd, "Remover…", vec2(100.0, 30.0), 13.0, None, can_switch && !only_one).clicked() {
+                            if glass::button(ui, &bd, "Remover…", vec2(100.0, 30.0), 13.0, None, can_switch && !only_player).clicked() {
                                 ask_id = Some(a.id.clone());
                             }
                             if on {
