@@ -850,6 +850,8 @@ pub async fn prepare(o: &PrepareOpts<'_>) -> Result<Launch> {
     ]);
     let main_class = fabric["mainClass"].as_str().context("fabric sem mainClass")?;
     let mut cmd_args = vec![format!("-Xmx{}G", memory_gb.clamp(1, 64))];
+    // o jogo chama System.gc() ao carregar; sem isto cada chamada congela tudo por centenas de ms
+    cmd_args.push("-XX:+ExplicitGCInvokesConcurrent".into());
     cmd_args.extend(expand_args(vanilla["arguments"].get("jvm"), &vars));
     cmd_args.extend(expand_args(fabric["arguments"].get("jvm"), &vars));
     cmd_args.push(main_class.into());
