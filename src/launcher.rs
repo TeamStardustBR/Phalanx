@@ -674,6 +674,7 @@ async fn install_instance(
     let mrpack = download_mrpack(client, root, slug, v).await?;
     // a partir daqui os arquivos mudam: a instalação só volta a valer no fim
     let _ = std::fs::remove_file(game_dir.join("instance.json"));
+    crate::mod_toggle::restore_in(&game_dir, read_pack_mods(&game_dir).keys())?;
     let (mc, loader) = install_pack(client, &mrpack, &game_dir).await?;
     safe_rel(&mc)?; // mc e loader viram nomes de pasta/arquivo: têm que ser um trecho só
     safe_rel(&loader)?;
@@ -692,6 +693,7 @@ async fn install_instance(
     };
     // um pack novo pode ter sobrescrito jars que o jogador tinha adicionado: tira do registro o que não é mais nosso
     let _ = crate::extra_mods::prune_in(root, slug);
+    crate::mod_toggle::apply_in(root, slug)?;
     crate::instance::save_in(root, slug, &info)?;
     Ok(info)
 }
@@ -1040,6 +1042,37 @@ mod tests {
         install_pack(&c, &cache.join("v2.mrpack"), &game).await.unwrap();
         assert!(!game.join("mods/sodium-1.jar").exists());
         assert!(game.join("mods/sodium-2.jar").exists());
+    }
+
+    /// O mesmo que `install_instance` faz com os mods desligados, numa atualização do pack.
+    #[tokio::test]
+    async fn mod_choices_survive_a_pack_update() {
+        use crate::mod_toggle::{apply_in, restore_in, set_in, tests::jar};
+        let d = tempfile::tempdir().unwrap();
+        let (game, c) = (d.path().join("instances/pack"), http_client().unwrap());
+        let (a1, a2) = (jar(r#"{"id":"a","version":"1"}"#), jar(r#"{"id":"a","version":"2"}"#));
+        let (fixo, opcional) = (jar(r#"{"id":"fixo"}"#), jar(r#"{"id":"opcional"}"#));
+        // já no disco com o hash certo: o ensure_file não usa a rede
+        put(&game, "mods/fixo.jar", &fixo);
+        fake_pack(&d.path().join("1"), &[("mods/fixo.jar", &fixo)], &[
+            ("overrides/mods/a-1.jar", &a1),
+            ("overrides/mods/opcional.jar.disabled", &opcional),
+        ]);
+        install_pack(&c, &d.path().join("1"), &game).await.unwrap();
+        let ch = |id: &str, file: &str, on| (id.to_string(), file.to_string(), on);
+        set_in(d.path(), "pack", &[ch("a", "a-1.jar", false), ch("fixo", "fixo.jar", false), ch("opcional", "opcional.jar", true)]).unwrap();
+
+        fake_pack(&d.path().join("2"), &[("mods/fixo.jar", &fixo)], &[
+            ("overrides/mods/a-2.jar", &a2),
+            ("overrides/mods/opcional.jar.disabled", &opcional),
+        ]);
+        restore_in(&game, read_pack_mods(&game).keys()).unwrap();
+        install_pack(&c, &d.path().join("2"), &game).await.unwrap();
+        apply_in(d.path(), "pack").unwrap();
+
+        let mut names: Vec<String> = std::fs::read_dir(game.join("mods")).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        names.sort();
+        assert_eq!(names, ["a-2.jar.disabled", "fixo.jar.disabled", "opcional.jar"]);
     }
 
     #[test]
