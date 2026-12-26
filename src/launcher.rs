@@ -556,6 +556,17 @@ pub(crate) fn http_client() -> Result<reqwest::Client> {
     http_client_with(std::time::Duration::from_secs(10), std::time::Duration::from_secs(30))
 }
 
+/// Coletor de memória por versão do Java. O ZGC geracional limpa em paralelo com o jogo (menos travadinhas),
+/// mas ocupa mais RAM. Antes do Java 21 ele não existe e a opção impediria o jogo de abrir; do 24 em diante é o padrão do ZGC.
+fn gc_args(major: u32) -> &'static [&'static str] {
+    match major {
+        24.. => &["-XX:+UseZGC"],
+        21.. => &["-XX:+UseZGC", "-XX:+ZGenerational"],
+        // o jogo chama System.gc() ao carregar; sem isto cada chamada congela tudo por centenas de ms
+        _ => &["-XX:+ExplicitGCInvokesConcurrent"],
+    }
+}
+
 /// O que `prepare` recebe. `mc_override` escolhe a versão do pack para um Minecraft específico (só o
 /// modo terminal usa); `reinstall` refaz a instalação mesmo com a instância pronta.
 pub struct PrepareOpts<'a> {
@@ -850,8 +861,7 @@ pub async fn prepare(o: &PrepareOpts<'_>) -> Result<Launch> {
     ]);
     let main_class = fabric["mainClass"].as_str().context("fabric sem mainClass")?;
     let mut cmd_args = vec![format!("-Xmx{}G", memory_gb.clamp(1, 64))];
-    // o jogo chama System.gc() ao carregar; sem isto cada chamada congela tudo por centenas de ms
-    cmd_args.push("-XX:+ExplicitGCInvokesConcurrent".into());
+    cmd_args.extend(gc_args(major).iter().map(|a| a.to_string()));
     cmd_args.extend(expand_args(vanilla["arguments"].get("jvm"), &vars));
     cmd_args.extend(expand_args(fabric["arguments"].get("jvm"), &vars));
     cmd_args.push(main_class.into());
@@ -955,6 +965,13 @@ mod tests {
         assert!(!rules_allow_on(Some(&only("linux")), "windows"));
         assert!(!rules_allow_on(Some(&only("windows")), "osx"));
         assert!(!rules_allow_on(Some(&serde_json::json!([{"action": "allow", "os": {"arch": "x86"}}])), "linux"));
+    }
+
+    #[test]
+    fn gc_args_only_use_options_the_java_knows() {
+        assert_eq!(gc_args(17), ["-XX:+ExplicitGCInvokesConcurrent"]);
+        assert_eq!(gc_args(21), ["-XX:+UseZGC", "-XX:+ZGenerational"]);
+        assert_eq!(gc_args(25), ["-XX:+UseZGC"]);
     }
 
     #[test]
