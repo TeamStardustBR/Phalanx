@@ -1,5 +1,5 @@
 //! Tela inicial: os Ajustes no topo, o nome do modpack no meio e a barra inferior com o JOGAR.
-use crate::ui_library::ellipsize;
+use crate::accounts::{self, Kind};
 use crate::{App, MODPACKS, PROFILE, Page, Phase, accent_of, glass, launcher, save_config};
 use eframe::egui::{self, Align2, Color32, FontId, Rect, RichText, Shape, pos2, vec2};
 
@@ -68,14 +68,14 @@ impl App {
             }
             child.add_enabled_ui(!matches!(phase, Phase::Working | Phase::Playing), |ui| {
                 let (_, n, version, pic) = packs.iter().find(|p| p.0 == slug).expect("slug veio de MODPACKS");
-                let button = pack_row(ui, left.width(), n, version, pic.as_ref());
+                let button = pack_row(ui, left.width(), n, version, false, |ui, at| match pic {
+                    Some(t) => egui::Image::new(t).corner_radius(8).paint_at(ui, at),
+                    None => {
+                        ui.painter().rect_filled(at, 8, Color32::from_white_alpha(31));
+                    }
+                });
                 // a lista abre para cima: a barra fica no rodapé
-                let frame = egui::Frame::NONE
-                    .fill(Color32::from_rgb(28, 30, 39))
-                    .stroke(egui::Stroke::new(1.0, Color32::from_white_alpha(41)))
-                    .corner_radius(18)
-                    .inner_margin(egui::Margin::same(6));
-                egui::Popup::menu(&button).frame(frame).align(egui::RectAlign::TOP_START).gap(12.0).show(|ui| {
+                egui::Popup::menu(&button).frame(glass::menu_frame()).align(egui::RectAlign::TOP_START).gap(12.0).show(|ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
                     for (s, n, _, _) in &packs {
                         let fill = if *s == slug { accent } else { Color32::TRANSPARENT };
@@ -122,18 +122,16 @@ impl App {
                 }
             }
 
-            // à direita: o nick (ou, com o Perfil ligado, a conta em uso, que abre o Perfil)
+            // à direita: a conta em uso, que abre o menu de contas (sem Perfil, o campo do nick)
             let w = side.min(210.0);
             let right = Rect::from_min_size(pos2(bar.right() - 12.0 - w, y - 29.0), vec2(w, 58.0));
-            let field = Rect::from_min_max(pos2(right.left(), right.bottom() - 40.0), right.max);
-            ui.painter().text(right.min + vec2(2.0, 0.0), Align2::LEFT_TOP, "Jogando como", glass::font("medium", 11.0), Color32::from_white_alpha(184));
-            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(field));
             if PROFILE {
-                let nick = ellipsize(&self.cfg.nick, 16);
-                if glass::button(&mut child, &bd, &nick, field.size(), 14.0, None, true).on_hover_text("Trocar de conta").clicked() {
-                    open = Some(Page::Profile);
-                }
+                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(pos2(right.left(), y - 28.0), vec2(w, 56.0))));
+                self.profile_button(&mut child, w, bar.top());
             } else {
+                let field = Rect::from_min_max(pos2(right.left(), right.bottom() - 40.0), right.max);
+                ui.painter().text(right.min + vec2(2.0, 0.0), Align2::LEFT_TOP, "Jogando como", glass::font("medium", 11.0), Color32::from_white_alpha(184));
+                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(field));
                 ui.painter().rect(field, 20, Color32::from_black_alpha(90), egui::Stroke::new(1.0, Color32::from_white_alpha(61)), egui::StrokeKind::Inside);
                 let edit = egui::TextEdit::singleline(&mut self.cfg.nick)
                     .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(14, 0)))
@@ -222,6 +220,10 @@ impl App {
                 egui::Image::new(&t).corner_radius(20).paint_at(ui, pic);
                 ui.painter().rect_stroke(pic, 20, egui::Stroke::new(1.0, Color32::from_white_alpha(56)), egui::StrokeKind::Inside);
             }
+            // o botão dos mods fecha a linha das etiquetas
+            if let Some(v) = self.instances.get(slug).and_then(|i| i.as_ref()).map(|i| i.pack_version.clone()) {
+                self.mods_button(ui, pos2(x, chips_y + 15.0), slug, &v);
+            }
         });
         if let Some(page) = open {
             self.go(page);
@@ -229,26 +231,51 @@ impl App {
     }
 }
 
-/// O botão do seletor de modpack: ícone, nome, versão e a seta que abre a lista.
-fn pack_row(ui: &mut egui::Ui, width: f32, name: &str, version: &str, icon: Option<&egui::TextureHandle>) -> egui::Response {
+/// Botão da barra (modpack e conta): figura de 36 px, nome, detalhe e a seta que abre a lista.
+fn pack_row(ui: &mut egui::Ui, width: f32, name: &str, sub: &str, open: bool, picture: impl FnOnce(&mut egui::Ui, Rect)) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(width, 56.0), egui::Sense::click());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), format!("{name}, {version}")));
-    ui.painter().rect_filled(rect, 16, Color32::from_white_alpha(if resp.hovered() { 28 } else { 18 }));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), format!("{name}, {sub}")));
+    ui.painter().rect_filled(rect, 16, Color32::from_white_alpha(if open { 41 } else if resp.hovered() { 28 } else { 18 }));
     let pic = Rect::from_center_size(pos2(rect.left() + 28.0, rect.center().y), vec2(36.0, 36.0));
-    match icon {
-        Some(t) => egui::Image::new(t).corner_radius(8).paint_at(ui, pic),
-        None => {
-            ui.painter().rect_filled(pic, 8, Color32::from_white_alpha(31));
-        }
-    }
+    picture(ui, pic);
     let (x, y) = (pic.right() + 10.0, rect.center().y);
-    let p = ui.painter().with_clip_rect(rect.with_max_x(rect.right() - 26.0));
-    p.text(pos2(x, y - 8.0), Align2::LEFT_CENTER, name, glass::font("semibold", 13.0), Color32::WHITE);
-    p.text(pos2(x, y + 10.0), Align2::LEFT_CENTER, version, FontId::proportional(11.0), Color32::from_white_alpha(184));
+    let room = rect.right() - 30.0 - x;
+    glass::line(ui.painter(), pos2(x, y - 8.0), name, glass::font("semibold", 13.0), Color32::WHITE, room);
+    glass::line(ui.painter(), pos2(x, y + 10.0), sub, FontId::proportional(11.0), Color32::from_white_alpha(184), room);
     let c = pos2(rect.right() - 17.0, y);
     let up = vec![c + vec2(-5.0, 2.5), c + vec2(0.0, -2.5), c + vec2(5.0, 2.5)];
     ui.painter().add(Shape::line(up, egui::Stroke::new(1.8, Color32::WHITE)));
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+impl App {
+    /// A conta em uso na barra; o menu de contas abre acima dela.
+    fn profile_button(&mut self, ui: &mut egui::Ui, width: f32, bar_top: f32) {
+        let id = egui::Id::unique(crate::ui_profile::MENU);
+        let a = self.accounts.active();
+        let (name, initial) = (a.name.clone(), accounts::initial(&a.name).to_string());
+        let kind = if a.kind == Kind::Microsoft { "Conta Microsoft" } else { "Conta offline" };
+        let accent = accent_of(&self.cfg);
+        let button = pack_row(ui, width, &name, kind, egui::Popup::is_id_open(ui.ctx(), id), |ui, at| {
+            ui.painter().circle_filled(at.center(), 18.0, accent);
+            ui.painter().text(at.center(), Align2::CENTER_CENTER, initial, glass::font("medium", 16.0), Color32::WHITE);
+        });
+        // canto de baixo à direita do menu: alinhado ao botão, 8 px acima da barra
+        let at = pos2(button.rect.right(), bar_top - 8.0);
+        let room = at.y - ui.ctx().content_rect().top() - 8.0;
+        egui::Popup::from_toggle_button_response(&button)
+            .id(id)
+            .anchor(at)
+            .align(egui::RectAlign::TOP_END)
+            .align_alternatives(&[])
+            .frame(glass::menu_frame())
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| {
+                // 320 por fora: 6 de margem e 1 de borda de cada lado
+                ui.set_width(306.0);
+                self.accounts_menu(ui, room - 14.0);
+            });
+    }
 }
 
 /// Um modpack dentro da lista aberta; `fill` destaca o escolhido.

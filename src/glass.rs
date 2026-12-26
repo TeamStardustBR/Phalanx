@@ -804,20 +804,9 @@ pub fn toggle(ui: &mut egui::Ui, bd: &Backdrop, accent: Color32, value: &mut boo
         *value = !*value;
         resp.mark_changed();
     }
-    let ctx = ui.ctx().clone();
-    let down = resp.is_pointer_button_down_on();
-    let on = ctx.animate_bool_with_time(resp.id.with("on"), *value, bd.t(0.30));
-    let hov = ctx.animate_bool_with_time(resp.id.with("hov"), resp.hovered(), bd.t(0.15));
-    let act = ctx.animate_bool_with_time(resp.id.with("act"), down, bd.t(0.12));
-
     let track = Rect::from_min_size(pos2(rect.right() - 52.0, rect.center().y - 15.0), vec2(52.0, 30.0));
-    let p = ui.painter();
-    let off = Color32::from_black_alpha(120);
-    p.add(Shape::Vec(pill(track, 15.0, off.lerp_to_gamma(accent, on), 0.45)));
-    // elástico: a bolinha estica no meio do caminho e volta redonda nas pontas
-    let stretch = 16.0 * (std::f32::consts::PI * on).sin();
-    knob(p, bd, pos2(toggle_x(track, 28.0, on), track.center().y), vec2(28.0 + stretch, 24.0), act, hov, resp.hover_pos());
-    p.text(
+    switch(ui, bd, accent, &resp, track, *value);
+    ui.painter().text(
         rect.left_center(),
         egui::Align2::LEFT_CENTER,
         text,
@@ -825,6 +814,39 @@ pub fn toggle(ui: &mut egui::Ui, bd: &Backdrop, accent: Color32, value: &mut boo
         Color32::WHITE,
     );
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// O trilho e a bolinha do interruptor (52×30), animados pelo estado de `resp`.
+pub fn switch(ui: &egui::Ui, bd: &Backdrop, accent: Color32, resp: &egui::Response, track: Rect, value: bool) {
+    let ctx = ui.ctx().clone();
+    let down = resp.is_pointer_button_down_on();
+    let on = ctx.animate_bool_with_time(resp.id.with("on"), value, bd.t(0.30));
+    let hov = ctx.animate_bool_with_time(resp.id.with("hov"), resp.hovered(), bd.t(0.15));
+    let act = ctx.animate_bool_with_time(resp.id.with("act"), down, bd.t(0.12));
+
+    let p = ui.painter();
+    let off = Color32::from_black_alpha(120);
+    p.add(Shape::Vec(pill(track, 15.0, off.lerp_to_gamma(accent, on), 0.45)));
+    // elástico: a bolinha estica no meio do caminho e volta redonda nas pontas
+    let stretch = 16.0 * (std::f32::consts::PI * on).sin();
+    knob(p, bd, pos2(toggle_x(track, 28.0, on), track.center().y), vec2(28.0 + stretch, 24.0), act, hov, resp.hover_pos());
+}
+
+/// Fundo das listas flutuantes (modpack, mods e conta).
+pub fn menu_frame() -> egui::Frame {
+    egui::Frame::NONE
+        .fill(Color32::from_rgb(28, 30, 39))
+        .stroke(Stroke::new(1.0, Color32::from_white_alpha(41)))
+        .corner_radius(18)
+        .inner_margin(egui::Margin::same(6))
+}
+
+/// Uma linha de texto cortada com reticências em `width`, centrada na altura de `at`.
+pub fn line(p: &egui::Painter, at: Pos2, text: &str, font: egui::FontId, color: Color32, width: f32) {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), font, color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width);
+    let g = p.layout_job(job);
+    p.galley(pos2(at.x, at.y - g.size().y / 2.0), g, color);
 }
 
 // ---------- animação de abertura ----------

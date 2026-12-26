@@ -141,7 +141,7 @@ async fn refresh(c: &Client, refresh_token: &str) -> Result<(String, String)> {
     let (_, v) = post_form(c, &format!("{OAUTH}/token"), &form).await?;
     match (v["access_token"].as_str(), v["refresh_token"].as_str()) {
         (Some(a), Some(r)) => Ok((a.into(), r.into())),
-        _ => bail!("a sessão da Microsoft expirou; entre de novo no Perfil"),
+        _ => bail!("a sessão da Microsoft expirou; entre de novo no menu da conta"),
     }
 }
 
@@ -205,7 +205,7 @@ pub async fn login(c: &Client, on_code: impl Fn(&DeviceCode), cancel: &AtomicBoo
 
 /// Sessão nova para uma conta já conectada (usa e renova o refresh token guardado).
 pub async fn session(c: &Client, uuid: &str) -> Result<Session> {
-    let saved = std::fs::read_to_string(token_path(uuid)?).context("a conta Microsoft perdeu o login; entre de novo no Perfil")?;
+    let saved = std::fs::read_to_string(token_path(uuid)?).context("a conta Microsoft perdeu o login; entre de novo no menu da conta")?;
     let (access, new_refresh) = refresh(c, saved.trim()).await?;
     save_refresh(uuid, &new_refresh)?;
     let s = minecraft_session(c, &access).await?;

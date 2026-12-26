@@ -130,7 +130,7 @@ pub fn prune_in(base: &Path, slug: &str) -> Result<()> {
     let mods = crate::instance::instance_dir_in(base, slug).join("mods");
     let kept: Vec<ExtraMod> = list
         .iter()
-        .filter(|m| safe_jar_name(&m.file).is_some_and(|n| sha1_of_file(&mods.join(n)).as_deref() == Some(m.sha1.as_str())))
+        .filter(|m| safe_jar_name(&m.file).is_some_and(|n| [n.clone(), format!("{n}.disabled")].iter().any(|n| sha1_of_file(&mods.join(n)).as_deref() == Some(m.sha1.as_str()))))
         .cloned()
         .collect();
     if kept.len() != list.len() {

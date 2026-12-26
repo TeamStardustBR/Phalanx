@@ -16,6 +16,7 @@ mod instfs;
 mod instance;
 mod launcher;
 mod library;
+mod mod_toggle;
 mod modrinth;
 mod msauth;
 mod paths;
@@ -24,6 +25,7 @@ mod ui_detail;
 mod ui_discover;
 mod ui_home;
 mod ui_library;
+mod ui_mods;
 mod ui_profile;
 mod ui_tabs;
 mod update;
@@ -112,7 +114,7 @@ pub(crate) fn save_config(c: &Config) {
 /// Vários modpacks (Descobrir, "Meus modpacks", detalhes). Desligado: o launcher é só do Stardust RP.
 const MULTIMODPACK: bool = false;
 
-/// Tela Perfil (contas). Ligada: a conta em uso aparece na tela inicial e abre o Perfil. Desligada: o nick é digitado na tela inicial.
+/// Tela Perfil (contas). Ligada: a conta em uso aparece na tela inicial e abre o menu de contas. Desligada: o nick é digitado na tela inicial.
 const PROFILE: bool = true;
 
 /// Os modpacks que a tela inicial oferece: (slug no Modrinth, nome).
@@ -273,6 +275,10 @@ struct App {
     tabs: ui_tabs::TabsState,
     accounts: accounts::Accounts,
     profile: ui_profile::ProfileState,
+    /// Lista de mods do menu da tela inicial.
+    mods: ui_mods::ModsState,
+    /// gancho de teste: PHALANX_MENU já abriu o menu
+    menu_hook_sent: bool,
     /// Lista de mods por modpack (resolvida pelo Modrinth, com cache em disco), erro e quem está carregando.
     mod_rows: std::collections::HashMap<String, Arc<Vec<modrinth::ModRow>>>,
     mod_rows_error: std::collections::HashMap<String, String>,
@@ -392,6 +398,8 @@ impl App {
             detail_tab: std::env::var("PHALANX_DETAIL_TAB").ok().and_then(|v| v.parse().ok()).unwrap_or(0).min(3),
             accounts,
             profile: Default::default(),
+            mods: Default::default(),
+            menu_hook_sent: false,
             tabs: {
                 let mut t = ui_tabs::TabsState::default();
                 t.mods_open = std::env::var("PHALANX_MODS_OPEN").is_ok();
@@ -435,7 +443,8 @@ impl App {
     /// `reinstall` refaz a instalação; `launch = false` só instala/repara, sem abrir o jogo.
     /// Devolve `false` se não começou (já há uma tarefa em andamento).
     fn play_with(&mut self, ctx: &egui::Context, slug: &str, reinstall: bool, launch: bool) -> bool {
-        if matches!(*self.phase.lock().unwrap(), Phase::Working | Phase::Playing) {
+        // com um mod sendo renomeado, o jogo ainda não pode abrir
+        if matches!(*self.phase.lock().unwrap(), Phase::Working | Phase::Playing) || self.mods.pending() {
             return false;
         }
         save_config(&self.cfg);
@@ -852,6 +861,19 @@ impl eframe::App for App {
             }
         }
         self.poll_install(&ctx);
+        self.poll_accounts(&ctx);
+        self.poll_mods(&ctx);
+        // gancho de teste: PHALANX_MENU=mods|perfil abre o menu logo depois de iniciar
+        if let Ok(menu) = std::env::var("PHALANX_MENU") {
+            if !self.menu_hook_sent {
+                if ctx.input(|i| i.time) > 1.0 {
+                    self.menu_hook_sent = true;
+                    let id = if menu == "mods" { ui_mods::MENU } else { ui_profile::MENU };
+                    egui::Popup::open_id(&ctx, egui::Id::unique(id));
+                }
+                ctx.request_repaint();
+            }
+        }
         let idle = matches!(*self.phase.lock().unwrap(), Phase::Idle | Phase::Error(_));
         update::poll(idle, &ctx);
         // resultado do painel "Adicionar" (a thread terminou)
