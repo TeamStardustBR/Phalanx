@@ -54,13 +54,15 @@ pub enum Status {
     Downloading(String, u64, u64),
     /// baixado e conferido (com o sha256 que bateu); falta instalar
     Ready(String, PathBuf, String),
+    /// baixado com o launcher já em uso: espera o clique no ícone
+    Available(String, PathBuf, String),
     Installing(String),
     /// instalado; falta reabrir
     Restart(String),
     /// o jogador precisa terminar (Flatpak, compilação própria)
     Manual(String),
     Failed(String),
-    /// resultado sem novidade: só aparece em Ajustes
+    /// resultado sem novidade: não aparece em lugar nenhum
     Checked(String),
 }
 
@@ -71,6 +73,7 @@ impl Status {
             Status::Checking => "Procurando atualizações…".into(),
             Status::Downloading(v, ..) => format!("Baixando a atualização {v}…"),
             Status::Ready(v, ..) => format!("Atualização {v} pronta: instala quando o jogo estiver fechado."),
+            Status::Available(v, ..) => format!("Atualização {v} pronta: clique no ícone ao lado do GitHub."),
             Status::Installing(v) => format!("Instalando a atualização {v}…"),
             Status::Restart(v) => format!("Atualização {v}: o launcher vai fechar e reabrir."),
             Status::Manual(m) | Status::Checked(m) => m.clone(),
@@ -148,11 +151,12 @@ pub fn installed_is_prerelease() -> Option<bool> {
     RELEASE.map(|v| v.contains('-'))
 }
 
-/// Gancho de teste: PHALANX_UPDATE=verificando|baixando|instalando mostra a tela sem baixar nada.
+/// Gancho de teste: PHALANX_UPDATE=verificando|baixando|instalando|pronta mostra o estado sem baixar nada.
 pub fn test_hook(ctx: &eframe::egui::Context) {
     match std::env::var("PHALANX_UPDATE").as_deref() {
         Ok("verificando") => set(Status::Checking, ctx),
         Ok("baixando") => set(Status::Downloading("1.2.0".into(), 7_759_462, 13_421_773), ctx),
+        Ok("pronta") => set(Status::Available("1.2.0".into(), PathBuf::new(), String::new()), ctx),
         Ok("instalando") => set(Status::Installing("1.2.0".into()), ctx),
         _ => {}
     }
@@ -167,20 +171,43 @@ pub fn start(prereleases: bool, ctx: eframe::egui::Context) {
     set(Status::Checking, &ctx);
     std::thread::spawn(move || {
         cleanup();
-        let result = tokio::runtime::Runtime::new()
-            .map_err(anyhow::Error::from)
-            .and_then(|rt| rt.block_on(download(&current, prereleases, &ctx)));
-        match result {
+        let rt = match tokio::runtime::Runtime::new() {
+            Ok(rt) => rt,
+            Err(e) => return set(Status::Failed(e.to_string()), &ctx),
+        };
+        match rt.block_on(download(&current, prereleases, false, &ctx)) {
             Ok(Some(s)) => set(s, &ctx),
             Ok(None) => set(Status::Checked("Você está na versão mais nova.".into()), &ctx),
             Err(e) => set(Status::Failed(format!("{e:#}")), &ctx),
         }
+        // com o launcher aberto, procura de novo sem atrapalhar: nada de tela, só o ícone no fim
+        loop {
+            std::thread::sleep(RECHECK);
+            if !matches!(status(), Status::Idle | Status::Checked(_) | Status::Failed(_)) {
+                continue;
+            }
+            match rt.block_on(download(&current, prereleases, true, &ctx)) {
+                Ok(Some(Status::Ready(v, file, sha256))) => set(Status::Available(v, file, sha256), &ctx),
+                Ok(Some(s @ Status::Manual(_))) => set(s, &ctx),
+                // sem novidade ou falhou: tenta de novo na próxima volta
+                _ => {}
+            }
+        }
     });
 }
 
-async fn download(current: &Version, prereleases: bool, ctx: &eframe::egui::Context) -> Result<Option<Status>> {
+const RECHECK: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+
+/// Clique no ícone: a atualização já baixada segue para a instalação.
+pub fn apply(ctx: &eframe::egui::Context) {
+    if let Status::Available(v, file, sha256) = status() {
+        set(Status::Ready(v, file, sha256), ctx);
+    }
+}
+
+async fn download(current: &Version, prereleases: bool, quiet: bool, ctx: &eframe::egui::Context) -> Result<Option<Status>> {
     let client = crate::launcher::http_client()?;
-    // falha só na consulta (sem internet) não é problema do jogador: fica em Ajustes
+    // falha só na consulta (sem internet) não é problema do jogador: não mostra nada
     let feed = async { client.get(FEED).timeout(std::time::Duration::from_secs(10)).send().await?.error_for_status()?.text().await }.await;
     let feed = match feed {
         Ok(f) => f,
@@ -193,7 +220,10 @@ async fn download(current: &Version, prereleases: bool, ctx: &eframe::egui::Cont
     let Some(kind) = detect() else {
         return Ok(Some(Status::Manual(format!("Versão {v} disponível em github.com/TeamStardustBR/Phalanx/releases"))));
     };
-    set(Status::Downloading(v.clone(), 0, 0), ctx);
+    // em segundo plano o estado não muda: "baixando" abriria a tela por cima do launcher
+    if !quiet {
+        set(Status::Downloading(v.clone(), 0, 0), ctx);
+    }
     let name = kind.asset(&version);
     let get = |url: String| async { client.get(url).send().await?.error_for_status()?.bytes().await };
     let base = format!("{DOWNLOADS}v{version}");
@@ -207,7 +237,7 @@ async fn download(current: &Version, prereleases: bool, ctx: &eframe::egui::Cont
         let done = data.len() as u64;
         // redesenha só quando o número na tela muda
         let now = (done * 100).checked_div(total).unwrap_or(done >> 20);
-        if now != percent {
+        if now != percent && !quiet {
             percent = now;
             set(Status::Downloading(v.clone(), done, total), ctx);
         }

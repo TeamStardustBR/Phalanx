@@ -643,6 +643,18 @@ pub fn btn(ui: &mut egui::Ui, bd: &Backdrop, text: &str, size: Vec2, font: egui:
 
 pub const CHROME: Color32 = Color32::from_rgba_unmultiplied_const(24, 26, 34, 166);
 
+/// Botão redondo só com o ícone de baixar: aparece quando há atualização pronta.
+pub fn update_button(ui: &mut egui::Ui, bd: &Backdrop, accent: Color32, label: &str) -> egui::Response {
+    let resp = btn(ui, bd, "", vec2(40.0, 40.0), font("medium", 14.0), accent, 41);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    let (p, c, s) = (ui.painter(), resp.rect.center(), Stroke::new(1.8, Color32::WHITE));
+    p.line_segment([c + vec2(0.0, -8.0), c + vec2(0.0, 3.0)], s);
+    p.line_segment([c + vec2(-5.0, -2.0), c + vec2(0.0, 3.0)], s);
+    p.line_segment([c + vec2(5.0, -2.0), c + vec2(0.0, 3.0)], s);
+    p.line_segment([c + vec2(-7.0, 8.0), c + vec2(7.0, 8.0)], s);
+    resp.on_hover_text(label)
+}
+
 /// Botão redondo com a engrenagem de traço fino (Ajustes).
 pub fn gear_button(ui: &mut egui::Ui, bd: &Backdrop, label: &str) -> egui::Response {
     let resp = btn(ui, bd, "", vec2(44.0, 44.0), font("medium", 14.0), CHROME, 41);

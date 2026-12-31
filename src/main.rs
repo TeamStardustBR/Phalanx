@@ -758,9 +758,6 @@ impl App {
                     if glass::toggle(ui, bd, accent, &mut pre, "Receber pré-releases (vale na próxima abertura)").changed() {
                         self.cfg.prereleases = Some(pre);
                     }
-                    if let Some(m) = update::status().message() {
-                        ui.add(egui::Label::new(note(m)).wrap().selectable(true));
-                    }
                 }
             }
         });
