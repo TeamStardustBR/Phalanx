@@ -37,6 +37,11 @@ impl App {
                         url = Some(format!("{repo}{path}"));
                     }
                 }
+                if let crate::update::Status::Available(v, ..) = crate::update::status()
+                    && glass::update_button(ui, &bd, accent, &format!("Atualizar para {v} e reiniciar")).clicked()
+                {
+                    crate::update::apply(&ctx);
+                }
                 if let Some(url) = url {
                     if let Err(e) = std::process::Command::new(crate::ui_detail::opener_command(std::env::consts::OS)).arg(&url).spawn() {
                         eprintln!("não consegui abrir {url}: {e}");
@@ -148,7 +153,7 @@ impl App {
             }
 
             let update = crate::update::status();
-            if let Some(m) = update.message().filter(|_| !matches!(update, crate::update::Status::Checked(_))) {
+            if let Some(m) = update.message().filter(|_| !matches!(update, crate::update::Status::Checked(_) | crate::update::Status::Available(..))) {
                 ui.add_space(10.0);
                 ui.add(egui::Label::new(RichText::new(m).size(13.0).color(Color32::from_white_alpha(178))).wrap().selectable(true));
             }
