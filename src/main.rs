@@ -724,7 +724,7 @@ impl App {
                     let label = |r: &str| match r {
                         "vulkan" => "Vulkan",
                         "opengl" => "OpenGL",
-                        _ => "Automático (Vulkan só se a GPU suportar)",
+                        _ => "Automático (Vulkan só com placa dedicada)",
                     };
                     ui.scope(|ui| {
                         ui.spacing_mut().interact_size.y = 44.0;
@@ -1150,8 +1150,8 @@ enum Gfx {
 /// Descrição do renderizador em uso, mostrada nas Configurações.
 static ACTIVE_GFX: Mutex<String> = Mutex::new(String::new());
 
-/// Nome da primeira GPU de verdade com Vulkan; `None` se não houver
-/// (sem driver Vulkan, ou só renderização por software como o llvmpipe).
+/// Nome da primeira placa de vídeo dedicada com Vulkan; `None` se só houver vídeo integrado ou software.
+/// Em vídeo integrado o driver Vulkan pode derrubar o launcher sem devolver erro, e a queda para o OpenGL não acontece.
 fn probe_vulkan() -> Option<String> {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
         backends: wgpu::Backends::VULKAN,
@@ -1159,11 +1159,11 @@ fn probe_vulkan() -> Option<String> {
     });
     let rt = tokio::runtime::Builder::new_current_thread().build().ok()?;
     let adapters = rt.block_on(instance.enumerate_adapters(wgpu::Backends::VULKAN));
-    adapters
-        .iter()
-        .map(|a| a.get_info())
-        .find(|i| i.device_type != wgpu::DeviceType::Cpu)
-        .map(|i| i.name)
+    dedicated_gpu(adapters.iter().map(|a| a.get_info()).map(|i| (i.device_type, i.name)))
+}
+
+fn dedicated_gpu(mut gpus: impl Iterator<Item = (wgpu::DeviceType, String)>) -> Option<String> {
+    gpus.find(|(kind, _)| *kind == wgpu::DeviceType::DiscreteGpu).map(|(_, name)| name)
 }
 
 fn choose_gfx(pref: &str) -> (Gfx, String) {
@@ -1172,7 +1172,7 @@ fn choose_gfx(pref: &str) -> (Gfx, String) {
         "vulkan" => (Gfx::Vulkan, "Vulkan (escolhido)".into()),
         _ => match probe_vulkan() {
             Some(gpu) => (Gfx::Vulkan, format!("Vulkan em {gpu} (automático)")),
-            None => (Gfx::OpenGl, "OpenGL (automático: sem GPU com Vulkan)".into()),
+            None => (Gfx::OpenGl, "OpenGL (automático: sem placa de vídeo dedicada)".into()),
         },
     }
 }
@@ -1209,6 +1209,14 @@ fn run_window(gfx: Gfx) -> eframe::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn auto_uses_vulkan_only_with_a_dedicated_gpu() {
+        use wgpu::DeviceType::{Cpu, DiscreteGpu, IntegratedGpu};
+        let gpus = |l: &[_]| dedicated_gpu(l.iter().map(|&k| (k, format!("{k:?}"))));
+        assert_eq!(gpus(&[IntegratedGpu, Cpu]), None);
+        assert_eq!(gpus(&[IntegratedGpu, DiscreteGpu]).as_deref(), Some("DiscreteGpu"));
+    }
 
     #[cfg(unix)]
     #[test]
