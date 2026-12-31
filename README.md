@@ -9,7 +9,7 @@ Launcher de Minecraft do servidor **Stardust RP**, escrito em Rust com [egui](ht
 - Instala o modpack do Modrinth, o Minecraft e o Fabric, e abre o jogo.
 - Baixa o Java da Mojang quando precisa (ou usa o que você apontar em Ajustes).
 - Permite escolher entre Stardust RP e Fabulously Optimized na tela inicial.
-- Desenha a interface com Vulkan e cai para OpenGL se não der.
+- Desenha a interface com Vulkan em placa de vídeo dedicada e com OpenGL nas demais (vídeo integrado).
 
 ## Instalar
 
