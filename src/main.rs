@@ -21,6 +21,7 @@ mod modrinth;
 mod msauth;
 mod paths;
 mod search;
+mod ui_console;
 mod ui_detail;
 mod ui_discover;
 mod ui_home;
@@ -226,6 +227,8 @@ enum Page {
     /// Contas do jogador.
     Profile,
     Settings,
+    /// A saída do Java (`game.log`).
+    Console,
 }
 
 struct App {
@@ -377,7 +380,7 @@ impl App {
             kill_asked: None,
             cfg,
             phase: Arc::new(Mutex::new(phase)),
-            page: if std::env::var("PHALANX_PAGE").as_deref() == Ok("settings") { Page::Settings } else if std::env::var("PHALANX_PAGE").as_deref() == Ok("discover") { Page::Discover } else if std::env::var("PHALANX_PAGE").as_deref() == Ok("profile") { Page::Profile } else if let Ok(slug) = std::env::var("PHALANX_DETAIL") { Page::Detail(slug) } else { Page::Library },
+            page: if std::env::var("PHALANX_PAGE").as_deref() == Ok("settings") { Page::Settings } else if std::env::var("PHALANX_PAGE").as_deref() == Ok("console") { Page::Console } else if std::env::var("PHALANX_PAGE").as_deref() == Ok("discover") { Page::Discover } else if std::env::var("PHALANX_PAGE").as_deref() == Ok("profile") { Page::Profile } else if let Ok(slug) = std::env::var("PHALANX_DETAIL") { Page::Detail(slug) } else { Page::Library },
             settings_warm: false,
             settings_tab: std::env::var("PHALANX_TAB").ok().and_then(|v| v.parse().ok()).unwrap_or(0).min(2),
             metas,
@@ -511,6 +514,9 @@ impl App {
         if matches!(self.page, Page::Detail(_)) {
             self.leave_detail();
         }
+        if page == Page::Console {
+            self.forget_log(ui_console::LOG_KEY);
+        }
         self.page = page;
     }
 
@@ -571,7 +577,7 @@ impl App {
                     text(-8.0, &ui_library::ellipsize(&name, 13), 15.0, Color32::WHITE);
                     text(11.0, if ms_active { "Conta Microsoft" } else { "Conta offline" }, 12.0, Color32::from_white_alpha(180));
                 }
-                Page::Library | Page::Detail(_) => {
+                Page::Library | Page::Detail(_) | Page::Console => {
                     // o centro óptico de um triângulo fica um pouco à esquerda do centro da caixa
                     let pts = vec![c + egui::vec2(-6.0, -9.0), c + egui::vec2(-6.0, 9.0), c + egui::vec2(8.0, 0.0)];
                     p.add(egui::Shape::convex_polygon(pts, col, Stroke::NONE));
@@ -602,6 +608,11 @@ impl App {
             self.home_page(ui);
             return;
         }
+        // o console ocupa a janela e rola só a lista
+        if self.page == Page::Console {
+            self.console_page(ui);
+            return;
+        }
         // os Ajustes desenham o próprio Voltar, na linha do título
         if !MULTIMODPACK && self.page != Page::Settings {
             if glass::button(ui, &bd, "‹ Voltar", egui::vec2(110.0, 34.0), 14.0, None, true).clicked() {
@@ -617,6 +628,7 @@ impl App {
             Page::Discover => self.discover_page(ui),
             Page::Profile => self.profile_page(ui),
             Page::Settings => self.settings_page(ui),
+            Page::Console => {}
         });
     }
 
