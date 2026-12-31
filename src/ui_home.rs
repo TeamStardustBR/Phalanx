@@ -65,7 +65,7 @@ impl App {
                     (s, n, version, url.and_then(|u| self.icons.get(&u)))
                 })
                 .collect();
-            let left = Rect::from_min_size(pos2(bar.left() + 12.0, y - 28.0), vec2(side.min(240.0), 56.0));
+            let left = Rect::from_min_size(pos2(bar.left() + 12.0, y - 28.0), vec2((side - 52.0).min(240.0), 56.0));
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(left));
             let mut chosen = slug;
             if matches!(phase, Phase::Working | Phase::Playing) {
@@ -98,6 +98,11 @@ impl App {
                 if matches!(*phase, Phase::Error(_)) {
                     *phase = Phase::Idle;
                 }
+            }
+
+            let at = Rect::from_center_size(pos2(left.right() + 30.0, y), vec2(44.0, 44.0));
+            if glass::console_button(&mut ui.new_child(egui::UiBuilder::new().max_rect(at)), &bd, "Console da JVM").clicked() {
+                open = Some(Page::Console);
             }
 
             // o segundo clique vale por 4 s; fora do jogo não há o que confirmar

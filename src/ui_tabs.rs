@@ -58,6 +58,8 @@ pub(crate) struct TabsState {
     pub(crate) log: HashMap<String, Option<String>>,
     log_loading: bool,
     log_loaded_at: f64,
+    /// A última leitura foi com o jogo aberto: ao fechar, lê mais uma vez para pegar o fim.
+    log_live: bool,
     log_incoming: Arc<Mutex<Option<(String, Option<String>)>>>,
     top: HashMap<String, Vec<instfs::TopEntry>>,
     top_loading: bool,
@@ -506,33 +508,47 @@ impl App {
         }
     }
 
-    fn start_log_load(&mut self, ctx: &egui::Context, slug: &str, now: f64) {
-        let Some(path) = instfs::log_path_in(&crate::paths::data_dir(), slug) else { return };
+    fn start_log_load(&mut self, ctx: &egui::Context, key: &str, path: std::path::PathBuf, now: f64) {
         self.tabs.log_loading = true;
         self.tabs.log_loaded_at = now;
-        let (slug, out, ctx) = (slug.to_string(), self.tabs.log_incoming.clone(), ctx.clone());
+        let (key, out, ctx) = (key.to_string(), self.tabs.log_incoming.clone(), ctx.clone());
         std::thread::spawn(move || {
-            *out.lock().unwrap() = Some((slug, instfs::tail_text(&path, LOG_LINES, LOG_BYTES)));
+            *out.lock().unwrap() = Some((key, instfs::tail_text(&path, LOG_LINES, LOG_BYTES)));
             ctx.request_repaint();
         });
+    }
+
+    /// O fim do arquivo de log, lido em segundo plano e relido enquanto `live`.
+    /// `None` = ainda carregando; `Some(None)` = o arquivo não existe.
+    pub(crate) fn polled_log(&mut self, ctx: &egui::Context, key: &str, path: std::path::PathBuf, live: bool) -> Option<Option<String>> {
+        let now = ctx.input(|i| i.time);
+        let arrived = self.tabs.log_incoming.lock().unwrap().take();
+        if let Some((k, text)) = arrived {
+            self.tabs.log_loading = false;
+            self.tabs.log.insert(k, text);
+        }
+        let stale = if live { now - self.tabs.log_loaded_at >= LOG_REFRESH_SECS } else { self.tabs.log_live };
+        if !self.tabs.log_loading && (!self.tabs.log.contains_key(key) || stale) {
+            self.tabs.log_live = live;
+            self.start_log_load(ctx, key, path, now);
+        }
+        if live {
+            ctx.request_repaint_after(std::time::Duration::from_millis(500));
+        }
+        self.tabs.log.get(key).cloned()
+    }
+
+    /// Faz a próxima tela ler o log de novo.
+    pub(crate) fn forget_log(&mut self, key: &str) {
+        self.tabs.log.remove(key);
     }
 
     fn logs_tab(&mut self, ui: &mut egui::Ui, bd: &glass::Backdrop, slug: &str) {
         let ctx = ui.ctx().clone();
         let now = ctx.input(|i| i.time);
-        let arrived = self.tabs.log_incoming.lock().unwrap().take();
-        if let Some((s, text)) = arrived {
-            self.tabs.log_loading = false;
-            self.tabs.log.insert(s, text);
-        }
+        let Some(path) = instfs::log_path_in(&crate::paths::data_dir(), slug) else { return };
         let playing_this = self.active_slug.lock().unwrap().as_deref() == Some(slug) && matches!(*self.phase.lock().unwrap(), Phase::Playing);
-        let stale = playing_this && now - self.tabs.log_loaded_at >= LOG_REFRESH_SECS;
-        if !self.tabs.log_loading && (!self.tabs.log.contains_key(slug) || stale) {
-            self.start_log_load(&ctx, slug, now);
-        }
-        if playing_this {
-            ctx.request_repaint_after(std::time::Duration::from_millis(500));
-        }
+        self.polled_log(&ctx, slug, path.clone(), playing_this);
         let mut reload = false;
         let mut open = false;
         let mut copy = None;
@@ -581,7 +597,7 @@ impl App {
             }
         }
         if reload {
-            self.start_log_load(&ctx, slug, now);
+            self.start_log_load(&ctx, slug, path, now);
         }
     }
 }

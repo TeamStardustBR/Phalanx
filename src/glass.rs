@@ -671,6 +671,17 @@ pub fn gear_button(ui: &mut egui::Ui, bd: &Backdrop, label: &str) -> egui::Respo
     resp.on_hover_text(label)
 }
 
+/// Botão redondo com o ícone de terminal (console da JVM).
+pub fn console_button(ui: &mut egui::Ui, bd: &Backdrop, label: &str) -> egui::Response {
+    let resp = btn(ui, bd, "", vec2(44.0, 44.0), font("medium", 14.0), Color32::from_white_alpha(31), 41);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    let (p, c, s) = (ui.painter(), resp.rect.center(), Stroke::new(1.5, Color32::WHITE));
+    p.rect_stroke(Rect::from_center_size(c, vec2(18.0, 15.0)), 3, s, egui::StrokeKind::Middle);
+    p.line(vec![c + vec2(-5.0, -3.0), c + vec2(-2.0, 0.0), c + vec2(-5.0, 3.0)], s);
+    p.line_segment([c + vec2(0.5, 3.0), c + vec2(5.0, 3.0)], s);
+    resp.on_hover_text(label)
+}
+
 /// O JOGAR: cápsula com luz em cima, sombra interna embaixo e letras espaçadas.
 pub fn play_button(
     ui: &mut egui::Ui,
