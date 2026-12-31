@@ -534,6 +534,35 @@ pub fn progress(ui: &mut egui::Ui, bd: &Backdrop, frac: f32, text: &str, accent:
     p.text(rect.center(), egui::Align2::CENTER_CENTER, text, font("medium", 13.0), Color32::WHITE);
 }
 
+/// O bloco com estrela do ícone, com `h` de altura, centrado em `c`.
+pub fn block(p: &egui::Painter, c: Pos2, h: f32) {
+    // mesmas coordenadas do assets/icon.svg (o bloco vai de 92 a 428, centro em 256,260)
+    let at = |x: f32, y: f32| c + vec2(x - 256.0, y - 260.0) * (h / 336.0);
+    let face = |pts: &[(f32, f32)], col: Color32| {
+        p.add(Shape::convex_polygon(pts.iter().map(|&(x, y)| at(x, y)).collect(), col, Stroke::NONE));
+    };
+    face(&[(256.0, 92.0), (404.0, 176.0), (256.0, 260.0), (108.0, 176.0)], Color32::from_rgb(143, 188, 255));
+    face(&[(108.0, 176.0), (256.0, 260.0), (256.0, 428.0), (108.0, 344.0)], Color32::from_rgb(59, 130, 246));
+    face(&[(404.0, 176.0), (256.0, 260.0), (256.0, 428.0), (404.0, 344.0)], Color32::from_rgb(36, 83, 184));
+    // estrela: 4 curvas, preenchidas em leque a partir do centro
+    let tips = [(256.0, 118.0), (352.0, 176.0), (256.0, 234.0), (160.0, 176.0), (256.0, 118.0)];
+    let ctrls = [(270.0, 162.0), (270.0, 190.0), (242.0, 190.0), (242.0, 162.0)];
+    let mut star = Mesh::default();
+    star.colored_vertex(at(256.0, 176.0), Color32::WHITE);
+    for (i, &(cx, cy)) in ctrls.iter().enumerate() {
+        for k in 0..8 {
+            let t = k as f32 / 8.0;
+            let q = |a: f32, m: f32, b: f32| (1.0 - t) * (1.0 - t) * a + 2.0 * (1.0 - t) * t * m + t * t * b;
+            star.colored_vertex(at(q(tips[i].0, cx, tips[i + 1].0), q(tips[i].1, cy, tips[i + 1].1)), Color32::WHITE);
+        }
+    }
+    let n = star.vertices.len() as u32 - 1;
+    for i in 0..n {
+        star.add_triangle(0, 1 + i, 1 + (i + 1) % n);
+    }
+    p.add(star);
+}
+
 /// Desenho da engrenagem: aro com 8 dentes e um furo no meio.
 pub fn gear(p: &egui::Painter, c: Pos2, col: Color32) {
     p.circle_stroke(c, 7.0, Stroke::new(2.6, col));

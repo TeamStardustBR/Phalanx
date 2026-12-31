@@ -49,7 +49,9 @@ impl Kind {
 pub enum Status {
     #[default]
     Idle,
-    Downloading(String),
+    Checking,
+    /// versão, bytes baixados, total (0 = o servidor não informou)
+    Downloading(String, u64, u64),
     /// baixado e conferido (com o sha256 que bateu); falta instalar
     Ready(String, PathBuf, String),
     Installing(String),
@@ -66,7 +68,8 @@ impl Status {
     pub fn message(&self) -> Option<String> {
         Some(match self {
             Status::Idle => return None,
-            Status::Downloading(v) => format!("Baixando a atualização {v}…"),
+            Status::Checking => "Procurando atualizações…".into(),
+            Status::Downloading(v, ..) => format!("Baixando a atualização {v}…"),
             Status::Ready(v, ..) => format!("Atualização {v} pronta: instala quando o jogo estiver fechado."),
             Status::Installing(v) => format!("Instalando a atualização {v}…"),
             Status::Restart(v) => format!("Atualização {v}: o launcher vai fechar e reabrir."),
@@ -145,11 +148,23 @@ pub fn installed_is_prerelease() -> Option<bool> {
     RELEASE.map(|v| v.contains('-'))
 }
 
+/// Gancho de teste: PHALANX_UPDATE=verificando|baixando|instalando mostra a tela sem baixar nada.
+pub fn test_hook(ctx: &eframe::egui::Context) {
+    match std::env::var("PHALANX_UPDATE").as_deref() {
+        Ok("verificando") => set(Status::Checking, ctx),
+        Ok("baixando") => set(Status::Downloading("1.2.0".into(), 7_759_462, 13_421_773), ctx),
+        Ok("instalando") => set(Status::Installing("1.2.0".into()), ctx),
+        _ => {}
+    }
+}
+
 /// Procura e baixa em segundo plano. Compilação sem versão de release não se atualiza.
 pub fn start(prereleases: bool, ctx: eframe::egui::Context) {
     let Some(current) = RELEASE.and_then(|v| Version::parse(v).ok()) else {
         return;
     };
+    // antes da thread: o primeiro quadro já mostra a tela de atualização
+    set(Status::Checking, &ctx);
     std::thread::spawn(move || {
         cleanup();
         let result = tokio::runtime::Runtime::new()
@@ -166,7 +181,7 @@ pub fn start(prereleases: bool, ctx: eframe::egui::Context) {
 async fn download(current: &Version, prereleases: bool, ctx: &eframe::egui::Context) -> Result<Option<Status>> {
     let client = crate::launcher::http_client()?;
     // falha só na consulta (sem internet) não é problema do jogador: fica em Ajustes
-    let feed = async { client.get(FEED).send().await?.error_for_status()?.text().await }.await;
+    let feed = async { client.get(FEED).timeout(std::time::Duration::from_secs(10)).send().await?.error_for_status()?.text().await }.await;
     let feed = match feed {
         Ok(f) => f,
         Err(e) => return Ok(Some(Status::Checked(format!("Não consegui procurar atualizações: {e}")))),
@@ -178,12 +193,25 @@ async fn download(current: &Version, prereleases: bool, ctx: &eframe::egui::Cont
     let Some(kind) = detect() else {
         return Ok(Some(Status::Manual(format!("Versão {v} disponível em github.com/TeamStardustBR/Phalanx/releases"))));
     };
-    set(Status::Downloading(v.clone()), ctx);
+    set(Status::Downloading(v.clone(), 0, 0), ctx);
     let name = kind.asset(&version);
     let get = |url: String| async { client.get(url).send().await?.error_for_status()?.bytes().await };
     let base = format!("{DOWNLOADS}v{version}");
     let sums = get(format!("{base}/SHA256SUMS")).await?;
-    let data = get(format!("{base}/{name}")).await?;
+    let mut response = client.get(format!("{base}/{name}")).send().await?.error_for_status()?;
+    let total = response.content_length().unwrap_or(0);
+    let mut data = Vec::new();
+    let mut percent = 0;
+    while let Some(chunk) = response.chunk().await? {
+        data.extend_from_slice(&chunk);
+        let done = data.len() as u64;
+        // redesenha só quando o número na tela muda
+        let now = (done * 100).checked_div(total).unwrap_or(done >> 20);
+        if now != percent {
+            percent = now;
+            set(Status::Downloading(v.clone(), done, total), ctx);
+        }
+    }
     let sha256 = verify(std::str::from_utf8(&sums)?, &name, &data)?;
 
     let dir = crate::paths::data_dir().join("cache").join("update");
@@ -213,9 +241,10 @@ pub fn poll(idle: bool, ctx: &eframe::egui::Context) {
                 Err(e) => set(Status::Failed(format!("{e:#}")), &ctx),
             });
         }
-        Status::Restart(_) => {
+        Status::Restart(v) => {
             // sai deste estado antes: outro quadro não pode abrir um segundo launcher
-            set(Status::Idle, ctx);
+            // (continua em "instalando" para a tela de atualização não piscar antes de fechar)
+            set(Status::Installing(v), ctx);
             match relaunch() {
                 Ok(()) => ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Close),
                 Err(e) => set(Status::Failed(format!("instalada, mas não reabriu ({e}); feche e abra de novo")), ctx),

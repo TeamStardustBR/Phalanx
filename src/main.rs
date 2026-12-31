@@ -28,6 +28,7 @@ mod ui_library;
 mod ui_mods;
 mod ui_profile;
 mod ui_tabs;
+mod ui_update;
 mod update;
 
 use anyhow::{Context, Result, bail};
@@ -325,6 +326,7 @@ impl App {
             }
         }
         update::start(cfg.prereleases.unwrap_or(false), cc.egui_ctx.clone());
+        update::test_hook(&cc.egui_ctx);
         setup_style(&cc.egui_ctx, cfg.accent);
         let cfg_accent = cfg.accent;
         let java_custom = !cfg.java_path.is_empty();
@@ -948,6 +950,11 @@ impl eframe::App for App {
             }
         }
         let bd = self.bd.clone();
+
+        // atualizando: a tela ocupa a janela inteira até terminar
+        if idle && ui_update::show(ui, &bd, accent_of(&self.cfg), &update::status()) {
+            return;
+        }
 
         // um modpack só: sem barra lateral (conta e Ajustes ficam na própria tela inicial)
         if MULTIMODPACK {
